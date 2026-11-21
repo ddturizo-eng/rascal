@@ -1,0 +1,9 @@
+[package]
+name = "rascal-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Núcleo de Rascal sin dependencia de la UI: PTY, procesos, Git, persistencia."
+
+[dependencies]
+portable-pty.workspace = true

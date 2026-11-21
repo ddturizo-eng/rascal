@@ -1,0 +1,22 @@
+import { defineConfig } from "vite";
+import react from "@vitejs/plugin-react";
+import tailwindcss from "@tailwindcss/vite";
+
+// Tauri espera un puerto fijo y no debe limpiar la consola (ver tauri.conf.json).
+export default defineConfig({
+  root: "ui",
+  plugins: [react(), tailwindcss()],
+  clearScreen: false,
+  server: {
+    port: 1420,
+    strictPort: true,
+    host: "127.0.0.1",
+    fs: { allow: [".."] },
+    watch: { ignored: ["**/src-tauri/**", "**/crates/**", "**/target/**"] },
+  },
+  build: {
+    outDir: "../dist",
+    emptyOutDir: true,
+    target: "es2022",
+  },
+});

@@ -1,2 +1,8 @@
 node_modules/
+dist/
+target/
 .rascal/
+*.log
+
+# Tauri genera estos esquemas en cada build
+src-tauri/gen/

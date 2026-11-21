@@ -1,0 +1,102 @@
+/* Fuente única de tokens: docs/brand/tokens.css (aprobados v0.3). */
+@import "tailwindcss";
+@import "../../../docs/brand/tokens.css";
+
+/* Fuentes empaquetadas en la app final; en el spike se usa la del sistema si falta Inter. */
+
+* { box-sizing: border-box; }
+html, body, #root { height: 100%; margin: 0; }
+
+body {
+  /* Con vibrancy (Mica/Acrylic) la ventana deja ver el escritorio.
+     Sin vibrancy, degradado oscuro opaco con los mismos tokens. */
+  background: linear-gradient(160deg, #1d1d20 0%, #0f0f11 55%, #070708 100%);
+  color: var(--s-text-primary);
+  font: var(--s-type-body);
+  -webkit-font-smoothing: antialiased;
+  overflow: hidden;
+  user-select: none;
+}
+html[data-vibrancy="on"] body { background: transparent; }
+
+.app { display: flex; flex-direction: column; height: 100%; }
+
+/* ---------- Titlebar ---------- */
+.titlebar { height: var(--c-titlebar-h); flex: none; display: flex; align-items: center; gap: 10px; padding: 0 12px; }
+.appicon { width: var(--p-size-app-icon); height: var(--p-size-app-icon); border-radius: 6px; background: var(--s-accent); color: var(--s-text-on-accent); display: grid; place-items: center; font: 600 11px/1 var(--s-font-ui); }
+.crumbs { display: flex; gap: 6px; align-items: center; font: var(--s-type-body-strong); }
+.crumbs .sep { color: var(--s-text-tertiary); }
+.crumbs .branch { font: var(--s-type-code); color: var(--s-text-secondary); padding: 1px 6px; border-radius: var(--c-kbd-radius); background: var(--s-fill-hover); }
+.seg { display: flex; padding: 2px; gap: 2px; border-radius: 10px; background: var(--s-fill-hover); margin-left: 8px; }
+.seg button { height: 24px; padding: 0 10px; border: 0; background: transparent; border-radius: 8px; color: var(--c-tab-text); font: var(--s-type-body-strong); cursor: pointer; transition: background var(--s-motion-fast); }
+.seg button:hover { color: var(--s-text-primary); }
+.seg button[aria-pressed="true"] { background: var(--c-tab-bg-active); color: var(--c-tab-text-active); box-shadow: var(--s-highlight-top); }
+.seg button:focus-visible { outline: none; box-shadow: var(--s-focus-ring); }
+.titlebar .spacer { flex: 1; }
+.titlebar .status { font: var(--s-type-meta); color: var(--s-text-tertiary); }
+
+/* ---------- Dockview con tokens ---------- */
+.dock { flex: 1; min-height: 0; padding: 0 var(--c-panel-gap) var(--c-panel-gap); }
+.dockview-theme-rascal {
+  --dv-background-color: transparent;
+  --dv-group-view-background-color: transparent;
+  --dv-tabs-and-actions-container-background-color: transparent;
+  --dv-tabs-and-actions-container-height: var(--c-panel-header-h);
+  --dv-tabs-and-actions-container-font-size: var(--p-size-13);
+  --dv-activegroup-visiblepanel-tab-background-color: var(--c-tab-bg-active);
+  --dv-activegroup-hiddenpanel-tab-background-color: transparent;
+  --dv-inactivegroup-visiblepanel-tab-background-color: var(--s-fill-hover);
+  --dv-inactivegroup-hiddenpanel-tab-background-color: transparent;
+  --dv-activegroup-visiblepanel-tab-color: var(--c-tab-text-active);
+  --dv-activegroup-hiddenpanel-tab-color: var(--c-tab-text);
+  --dv-inactivegroup-visiblepanel-tab-color: var(--s-text-secondary);
+  --dv-inactivegroup-hiddenpanel-tab-color: var(--s-text-tertiary);
+  --dv-tab-divider-color: transparent;
+  --dv-separator-border: transparent;
+  --dv-paneview-header-border-color: var(--s-border-subtle);
+  --dv-sash-color: transparent;
+  --dv-active-sash-color: var(--s-border-strong);
+  --dv-drag-over-background-color: rgba(236, 230, 218, 0.08);
+  --dv-drag-over-border-color: rgba(236, 230, 218, 0.35);
+  --dv-icon-hover-background-color: var(--s-fill-hover);
+  --dv-floating-box-shadow: var(--c-overlay-shadow);
+  --dv-floating-border: 1px solid var(--c-overlay-border);
+  --dv-border-radius: var(--c-panel-radius);
+  --dv-tab-border-radius: var(--c-tab-radius);
+  --dv-tab-font-size: var(--p-size-13);
+  --dv-tab-margin: 4px 2px;
+  --dv-spacing-padding: 0px;
+  --dv-scrollbar-background-color: var(--s-border-strong);
+  --dv-transition-duration: 160ms;
+}
+/* Cada grupo es un panel de vidrio */
+.dockview-theme-rascal .dv-groupview {
+  background: var(--c-panel-bg);
+  -webkit-backdrop-filter: var(--c-panel-blur);
+  backdrop-filter: var(--c-panel-blur);
+  border: 1px solid var(--c-panel-border);
+  border-radius: var(--c-panel-radius);
+  box-shadow: var(--c-panel-shadow);
+  overflow: hidden;
+}
+.dockview-theme-rascal .dv-tabs-and-actions-container { padding: 0 4px; border-bottom: 1px solid var(--s-border-subtle); }
+.dockview-theme-rascal .dv-tab { font: var(--s-type-body-strong); padding: 0 10px; }
+.dockview-theme-rascal .dv-tab:focus-visible { outline: none; box-shadow: var(--s-focus-ring); }
+
+/* ---------- Contenido de paneles ---------- */
+.pane { height: 100%; overflow: auto; padding: 8px 6px; }
+.empty { height: 100%; display: grid; place-items: center; text-align: center; color: var(--s-text-tertiary); font: var(--s-type-meta); padding: 24px; }
+.empty b { display: block; color: var(--s-text-secondary); font: var(--s-type-body-strong); margin-bottom: 4px; }
+.row { height: var(--c-row-h); display: flex; align-items: center; gap: 8px; padding: 0 var(--c-row-pad-x); border-radius: var(--c-row-radius); color: var(--s-text-secondary); }
+.row:hover { background: var(--c-row-bg-hover); }
+.row.sel { background: var(--c-row-bg-selected); color: var(--s-text-primary); }
+.row .n { margin-left: auto; font: var(--s-type-meta); color: var(--s-text-tertiary); }
+.label { font: var(--s-type-label); color: var(--c-group-label); padding: 14px var(--c-row-pad-x) 4px; }
+
+/* ---------- Terminal ---------- */
+.term-host { height: 100%; background: var(--c-terminal-bg); padding: 6px 4px 4px 10px; }
+.term-host .xterm { height: 100%; }
+.term-host .xterm-viewport { background: transparent !important; }
+.term-host .xterm-viewport::-webkit-scrollbar { width: 8px; }
+.term-host .xterm-viewport::-webkit-scrollbar-thumb { background: var(--s-border-strong); border-radius: 4px; }
+.term-exit { position: absolute; right: 12px; bottom: 10px; font: var(--s-type-meta); color: var(--s-text-tertiary); }

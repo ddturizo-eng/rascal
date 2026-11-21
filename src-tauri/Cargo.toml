@@ -1,0 +1,22 @@
+[package]
+name = "rascal-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Rascal: shell de escritorio (Tauri 2)."
+
+[lib]
+name = "rascal_app_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+rascal-core = { path = "../crates/rascal-core" }
+tauri = { version = "2", features = [] }
+serde.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+window-vibrancy = "0.8"
