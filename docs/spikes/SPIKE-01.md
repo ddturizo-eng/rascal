@@ -62,5 +62,6 @@ Suma de working sets del árbol de procesos con 2 terminales abiertas. Cuenta me
 - Spike 2: detalle PTY (shell por proyecto, cwd del worktree, reconexión, scrollback persistente).
   - Aceptar la predicción de PSReadLine con Tab (si hay sugerencia, aceptarla; si no, autocompletar normal), solo en shells de Rascal.
   - Botón para restablecer el layout de la actividad.
+  - Hecho: ver [SPIKE-02.md](SPIKE-02.md).
 - Spike 3: procesos de servicios con Job Objects (que mueran con la app).
 - Spike 7: medición formal de RAM contra Electron, en build release.

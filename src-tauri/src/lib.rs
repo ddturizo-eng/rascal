@@ -1,37 +1,129 @@
-use std::path::PathBuf;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
-use rascal_core::pty::{PtyId, PtyManager, SpawnOptions};
-use serde::Serialize;
-use tauri::ipc::{Channel, InvokeResponseBody};
-use tauri::{Manager, RunEvent, State};
+use rascal_core::pty::{PtyId, PtyManager};
+use rascal_core::shell::Shell;
+use serde::{Deserialize, Serialize};
+use tauri::ipc::{Channel, InvokeResponseBody, Response};
+use tauri::{AppHandle, Manager, RunEvent, State};
 
 #[derive(Clone, Serialize)]
 struct ExitEvent {
     code: Option<u32>,
 }
 
-/// Abre un shell en un PTY. La salida llega como bytes crudos por `on_data`
-/// (ArrayBuffer en JS) y el fin del proceso por `on_exit`.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Opened {
+    id: PtyId,
+    /// `true` si el shell ya estaba vivo (la ventana se recargó).
+    reattached: bool,
+    /// `true` si se cargó el scrollback de una ejecución anterior.
+    restored: bool,
+}
+
+/// Proyecto con su carpeta y su shell. Por ahora se leen de `projects.json`
+/// en la carpeta de datos de la app.
+#[derive(Clone, Serialize, Deserialize)]
+struct Project {
+    id: String,
+    name: String,
+    root: String,
+    #[serde(default)]
+    shell: Option<String>,
+}
+
+/// Último scrollback serializado por xterm para cada panel. Se escribe en disco al
+/// cerrar la app. Es texto con secuencias SGR, sin posiciones absolutas de cursor, así
+/// que se puede repetir en otra ejecución y con otro tamaño de terminal.
+#[derive(Default)]
+struct Scrollback(Mutex<HashMap<String, String>>);
+
+fn data_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    app.path().app_data_dir().map_err(|e| e.to_string())
+}
+
+/// Archivo de scrollback de un panel. La clave se limpia para usarla como nombre.
+fn scrollback_path(app: &AppHandle, key: &str) -> Result<PathBuf, String> {
+    let safe: String = key.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
+    Ok(data_dir(app)?.join("scrollback").join(format!("{safe}.vt")))
+}
+
+/// Va entre el scrollback guardado y el shell nuevo. Sale de la pantalla alternativa
+/// por si acaso (`?1047l` y no `?1049l`, que movería el cursor), empuja el historial al scrollback con saltos de línea y deja la pantalla vacía con el
+/// cursor arriba a la izquierda. ConPTY asume ese estado al arrancar; si no se cumple,
+/// pinta encima del historial. Gris (`90m`) y no atenuado: WebGL pinta fondo negro con `2m`.
+fn restore_separator(rows: u16) -> Vec<u8> {
+    let mut sep = b"\x1b[?1047l\x1b[0m\r\n\x1b[90m\xe2\x94\x80\xe2\x94\x80 scrollback de la sesi\xc3\xb3n anterior \xe2\x94\x80\xe2\x94\x80\x1b[0m\r\n".to_vec();
+    sep.extend(std::iter::repeat_n(b"\r\n".as_slice(), rows as usize).flatten());
+    // Por si `rows` era menor que la pantalla real: se borra lo que quede visible.
+    sep.extend_from_slice(b"\x1b[2J\x1b[H");
+    sep
+}
+
+/// Abre el shell del panel `key` o lo encuentra si sigue vivo.
+/// La salida se recibe después con `pty_attach`.
 #[tauri::command]
-fn pty_spawn(
+fn pty_open(
+    app: AppHandle,
     pty: State<'_, PtyManager>,
+    key: String,
     cols: u16,
     rows: u16,
     cwd: Option<String>,
-    on_data: Channel,
-    on_exit: Channel<ExitEvent>,
-) -> Result<PtyId, String> {
-    let cwd = cwd.map(PathBuf::from).or_else(|| std::env::var_os("USERPROFILE").map(PathBuf::from));
-    pty.spawn(
-        SpawnOptions::default_shell(cols, rows, cwd),
-        move |bytes| {
-            let _ = on_data.send(InvokeResponseBody::Raw(bytes));
-        },
-        move |code| {
-            let _ = on_exit.send(ExitEvent { code });
-        },
-    )
-    .map_err(|e| e.to_string())
+    shell: Option<String>,
+) -> Result<Opened, String> {
+    if let Some(id) = pty.find(&key) {
+        if pty.is_running(id) {
+            let _ = pty.resize(id, cols, rows);
+        }
+        return Ok(Opened { id, reattached: true, restored: false });
+    }
+    // Vacío o "~" es la carpeta de usuario.
+    let home = || std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from);
+    let cwd = match cwd.as_deref().map(str::trim) {
+        None | Some("") | Some("~") => home(),
+        Some(c) => Some(PathBuf::from(c)),
+    };
+    let mut preload = std::fs::read(scrollback_path(&app, &key)?).unwrap_or_default();
+    let restored = !preload.is_empty();
+    if restored {
+        preload.extend(restore_separator(rows));
+    }
+    let opts = Shell::parse(shell.as_deref()).into_options(cols, rows, cwd);
+    let id = pty.spawn(Some(key), opts, preload).map_err(|e| e.to_string())?;
+    Ok(Opened { id, reattached: false, restored })
+}
+
+/// Conecta la UI. Devuelve la salida acumulada como bytes (ArrayBuffer en JS);
+/// la salida nueva llega por `on_data` y el fin del proceso por `on_exit`.
+#[tauri::command]
+fn pty_attach(pty: State<'_, PtyManager>, id: PtyId, on_data: Channel, on_exit: Channel<ExitEvent>) -> Result<Response, String> {
+    let snapshot = pty
+        .attach(
+            id,
+            Box::new(move |bytes| {
+                let _ = on_data.send(InvokeResponseBody::Raw(bytes.to_vec()));
+            }),
+            Box::new(move |code| {
+                let _ = on_exit.send(ExitEvent { code });
+            }),
+        )
+        .map_err(|e| e.to_string())?;
+    Ok(Response::new(snapshot))
+}
+
+/// La ventana se cargó de nuevo: las conexiones anteriores ya no tienen receptor.
+#[tauri::command]
+fn pty_detach_all(pty: State<'_, PtyManager>) {
+    pty.detach_all();
+}
+
+/// La UI manda el scrollback serializado de un panel (con retardo tras cada salida).
+#[tauri::command]
+fn pty_scrollback_set(store: State<'_, Scrollback>, key: String, data: String) {
+    store.0.lock().unwrap().insert(key, data);
 }
 
 #[tauri::command]
@@ -44,15 +136,58 @@ fn pty_resize(pty: State<'_, PtyManager>, id: PtyId, cols: u16, rows: u16) -> Re
     pty.resize(id, cols, rows).map_err(|e| e.to_string())
 }
 
+/// Cierra el panel `key`: mata el shell, olvida la sesión y borra su scrollback.
 #[tauri::command]
-fn pty_kill(pty: State<'_, PtyManager>, id: PtyId) -> Result<(), String> {
-    pty.kill(id).map_err(|e| e.to_string())
+fn pty_close(app: AppHandle, pty: State<'_, PtyManager>, store: State<'_, Scrollback>, key: String) -> Result<(), String> {
+    store.0.lock().unwrap().remove(&key);
+    if let Some(id) = pty.find(&key) {
+        pty.close(id).map_err(|e| e.to_string())?;
+    }
+    match std::fs::remove_file(scrollback_path(&app, &key)?) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+        _ => Ok(()),
+    }
+}
+
+/// Lista de proyectos. Si no existe el archivo, se crea con este repositorio.
+#[tauri::command]
+fn projects_list(app: AppHandle) -> Result<Vec<Project>, String> {
+    let path = data_dir(&app)?.join("projects.json");
+    if let Ok(raw) = std::fs::read_to_string(&path) {
+        return serde_json::from_str(&raw).map_err(|e| format!("{}: {e}", path.display()));
+    }
+    let seed = vec![Project { id: "rascal".into(), name: "Rascal".into(), root: repo_root(), shell: None }];
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(&path, serde_json::to_string_pretty(&seed).unwrap()).map_err(|e| e.to_string())?;
+    Ok(seed)
+}
+
+/// Raíz del repositorio en desarrollo (`src-tauri/..`).
+fn repo_root() -> String {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap_or(Path::new("."));
+    root.to_string_lossy().into_owned()
+}
+
+/// Guarda el scrollback de cada terminal abierta para mostrarlo al volver a abrir la app.
+fn save_scrollback(app: &AppHandle) {
+    let pty = app.state::<PtyManager>();
+    let saved = std::mem::take(&mut *app.state::<Scrollback>().0.lock().unwrap());
+    for (key, text) in saved.into_iter().filter(|(k, _)| pty.find(k).is_some()) {
+        if let Ok(path) = scrollback_path(app, &key) {
+            if let Some(dir) = path.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            let _ = std::fs::write(path, text);
+        }
+    }
 }
 
 /// Aplica el efecto de vidrio de Windows 11 a la ventana principal.
 /// Devuelve "mica", "acrylic" o "none" para que la UI elija su fondo.
 #[tauri::command]
-fn window_vibrancy(app: tauri::AppHandle) -> String {
+fn window_vibrancy(app: AppHandle) -> String {
     #[cfg(windows)]
     {
         if let Some(win) = app.get_webview_window("main") {
@@ -72,13 +207,25 @@ fn window_vibrancy(app: tauri::AppHandle) -> String {
 pub fn run() {
     let app = tauri::Builder::default()
         .manage(PtyManager::new())
-        .invoke_handler(tauri::generate_handler![pty_spawn, pty_write, pty_resize, pty_kill, window_vibrancy])
+        .manage(Scrollback::default())
+        .invoke_handler(tauri::generate_handler![
+            pty_open,
+            pty_attach,
+            pty_detach_all,
+            pty_scrollback_set,
+            pty_write,
+            pty_resize,
+            pty_close,
+            projects_list,
+            window_vibrancy
+        ])
         .build(tauri::generate_context!())
         .expect("error al construir Rascal");
 
     app.run(|handle, event| {
         if let RunEvent::Exit = event {
-            // Ningún shell queda vivo al cerrar la app.
+            // Primero se guarda el scrollback; después ningún shell queda vivo.
+            save_scrollback(handle);
             handle.state::<PtyManager>().kill_all();
         }
     });

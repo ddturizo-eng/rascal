@@ -100,3 +100,14 @@ html[data-vibrancy="on"] body { background: transparent; }
 .term-host .xterm-viewport::-webkit-scrollbar { width: 8px; }
 .term-host .xterm-viewport::-webkit-scrollbar-thumb { background: var(--s-border-strong); border-radius: 4px; }
 .term-exit { position: absolute; right: 12px; bottom: 10px; font: var(--s-type-meta); color: var(--s-text-tertiary); }
+
+/* ---------- Botones y menú de la barra ---------- */
+.tb-btn { height: 26px; padding: 0 10px; display: inline-flex; align-items: center; gap: 6px; border: 0; border-radius: 8px; background: var(--s-fill-hover); color: var(--s-text-secondary); font: var(--s-type-body-strong); cursor: pointer; transition: background var(--s-motion-fast), color var(--s-motion-fast); }
+.tb-btn:hover { color: var(--s-text-primary); background: var(--c-tab-bg-active); }
+.tb-btn:focus-visible { outline: none; box-shadow: var(--s-focus-ring); }
+.tb-btn.icon { width: 26px; padding: 0; justify-content: center; }
+.menu-wrap { position: relative; }
+.menu { position: absolute; right: 0; top: calc(100% + 6px); z-index: 50; min-width: 240px; max-width: 360px; padding: 4px; border-radius: 10px; background: var(--c-tab-bg-active); box-shadow: var(--s-highlight-top), 0 12px 32px rgba(0, 0, 0, 0.45); display: flex; flex-direction: column; gap: 2px; }
+.menu button { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 6px 10px; border: 0; border-radius: 6px; background: transparent; color: var(--s-text-primary); font: var(--s-type-body-strong); text-align: left; cursor: pointer; }
+.menu button:hover, .menu button:focus-visible { outline: none; background: var(--s-fill-hover); }
+.menu .hint { font: var(--s-type-meta); color: var(--s-text-tertiary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }

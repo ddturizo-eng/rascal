@@ -8,8 +8,10 @@ import {
   type IDockviewPanelProps,
 } from "dockview-react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
+import { Plus, RotateCcw } from "lucide-react";
 import { TerminalPanel } from "./terminal/TerminalPanel";
-import { destroySession } from "./terminal/registry";
+import { destroySession, pruneSessions, type TermParams } from "./terminal/registry";
+import { listProjects, type Project } from "./projects";
 
 type Activity = "build" | "review" | "design";
 const ACTIVITIES: { id: Activity; label: string }[] = [
@@ -47,8 +49,9 @@ function NavPanel() {
       <div className="row">Servicios</div>
       <div className="row">Archivos</div>
       <div className="row">Referencias</div>
-      <div className="label">Spike 1</div>
-      <div className="row">Shell, paneles y terminal</div>
+      <div className="label">Spikes</div>
+      <div className="row">1 · Shell, paneles y terminal</div>
+      <div className="row">2 · Terminal por proyecto</div>
     </div>
   );
 }
@@ -80,6 +83,61 @@ function buildDefault(api: DockviewApi, activity: Activity) {
     api.addPanel({ id: "refs", component: "refs", title: "Referencias" });
     api.addPanel({ id: "preview", component: "preview", title: "Preview", position: { referencePanel: "refs", direction: "right" } });
   }
+}
+
+/** Ids de terminal de los layouts guardados, para no cerrar sesiones de otras actividades. */
+function savedTerminalIds(): Set<string> {
+  const ids = new Set<string>();
+  for (const a of ACTIVITIES) {
+    try {
+      const raw = localStorage.getItem(layoutKey(a.id));
+      if (!raw) continue;
+      const panels = JSON.parse(raw).panels as Record<string, { contentComponent?: string }>;
+      for (const [id, p] of Object.entries(panels ?? {})) if (p.contentComponent === "terminal") ids.add(id);
+    } catch {
+      /* layout ilegible: se ignora */
+    }
+  }
+  return ids;
+}
+
+function NewTerminalMenu({ onPick }: { onPick: (p: Project | null) => void }) {
+  const [open, setOpen] = useState(false);
+  const [projects, setProjects] = useState<Project[]>([]);
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    void listProjects().then(setProjects);
+    const close = (e: MouseEvent) => {
+      if (!ref.current?.contains(e.target as Node)) setOpen(false);
+    };
+    addEventListener("mousedown", close);
+    return () => removeEventListener("mousedown", close);
+  }, [open]);
+  const pick = (p: Project | null) => {
+    setOpen(false);
+    onPick(p);
+  };
+  return (
+    <div className="menu-wrap" ref={ref}>
+      <button className="tb-btn" title="Nueva terminal" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
+        <Plus size={14} /> Terminal
+      </button>
+      {open && (
+        <div className="menu" role="menu">
+          {projects.map((p) => (
+            <button key={p.id} role="menuitem" onClick={() => pick(p)}>
+              <span>{p.name}</span>
+              <span className="hint">{p.root}</span>
+            </button>
+          ))}
+          <button role="menuitem" onClick={() => pick(null)}>
+            <span>Carpeta de usuario</span>
+          </button>
+        </div>
+      )}
+    </div>
+  );
 }
 
 export function App() {
@@ -121,6 +179,40 @@ export function App() {
     if (!restored) buildDefault(api, a);
     switching.current = false;
   }, []);
+
+  const resetLayout = () => {
+    const api = apiRef.current;
+    if (!api) return;
+    const a = activityRef.current;
+    const extra = api.panels.filter((p) => p.api.component === "terminal" && !["term-1", "term-2"].includes(p.id));
+    if (extra.length && !confirm(`Se cerrarán ${extra.length} terminal(es) que no están en el layout por defecto. ¿Continuar?`)) return;
+    try {
+      localStorage.removeItem(layoutKey(a));
+    } catch {
+      /* ignorar */
+    }
+    load(api, a);
+    save();
+    // Las terminales que no siguen en ningún layout se cierran de verdad.
+    const keep = savedTerminalIds();
+    api.panels.forEach((p) => keep.add(p.id));
+    pruneSessions(keep);
+  };
+
+  const newTerminal = (project: Project | null) => {
+    const api = apiRef.current;
+    if (!api) return;
+    const params: TermParams = project ? { cwd: project.root, shell: project.shell ?? undefined } : { cwd: "~" };
+    const sibling = api.panels.find((p) => p.api.component === "terminal");
+    const count = api.panels.filter((p) => p.api.component === "terminal").length + 1;
+    api.addPanel({
+      id: `term-${Date.now().toString(36)}`,
+      component: "terminal",
+      title: project ? `${project.name} ${count}` : `Terminal ${count}`,
+      params,
+      position: sibling ? { referencePanel: sibling.id, direction: "within" } : { direction: "below" },
+    });
+  };
 
   const onReady = useCallback(
     (event: DockviewReadyEvent) => {
@@ -189,6 +281,10 @@ export function App() {
           ))}
         </div>
         <span className="spacer" />
+        <NewTerminalMenu onPick={newTerminal} />
+        <button className="tb-btn icon" title="Restablecer el layout de esta actividad" onClick={resetLayout}>
+          <RotateCcw size={14} />
+        </button>
         <span className="status">vibrancy: {vibrancy}</span>
       </header>
       <div className="dock">

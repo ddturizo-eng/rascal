@@ -1,13 +1,13 @@
 import { useEffect, useRef } from "react";
 import type { IDockviewPanelProps } from "dockview-react";
-import { attachSession } from "./registry";
+import { attachSession, type TermParams } from "./registry";
 
-export function TerminalPanel({ api }: IDockviewPanelProps) {
+export function TerminalPanel({ api, params }: IDockviewPanelProps<TermParams>) {
   const host = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const el = host.current!;
-    const session = attachSession(api.id, el);
+    const session = attachSession(api.id, el, params);
     const ro = new ResizeObserver(() => {
       if (el.clientWidth > 0 && el.clientHeight > 0) session.fit.fit();
     });
