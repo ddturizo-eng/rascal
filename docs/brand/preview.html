@@ -1,0 +1,398 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rascal · Tokens v0.3</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="tokens.css">
+<style>
+/* La vista previa solo consume tokens --c-* y --s-*. */
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body { background: var(--c-window-bg); background-attachment: fixed; min-height: 100vh; color: var(--s-text-primary); font: var(--s-type-body); -webkit-font-smoothing: antialiased; font-feature-settings: "cv11", "ss01"; }
+button { font: inherit; color: inherit; }
+.mono { font-family: var(--s-font-code); }
+.t2 { color: var(--s-text-secondary); }
+.t3 { color: var(--s-text-tertiary); }
+.meta { font: var(--s-type-meta); color: var(--s-text-tertiary); }
+.label { font: var(--s-type-label); color: var(--c-group-label); }
+svg.i { width: var(--p-size-icon); height: var(--p-size-icon); flex: none; }
+
+/* ---------- Titlebar ---------- */
+.titlebar { height: var(--c-titlebar-h); display: flex; align-items: center; gap: 10px; padding: 0 12px; }
+.appicon { width: var(--p-size-app-icon); height: var(--p-size-app-icon); border-radius: 6px; background: var(--s-accent); color: var(--s-text-on-accent); display: grid; place-items: center; font: 600 11px/1 var(--s-font-ui); }
+.crumbs { display: flex; gap: 6px; align-items: center; font: var(--s-type-body-strong); }
+.crumbs .sep { color: var(--s-text-tertiary); }
+.crumbs .branch { font: var(--s-type-code); color: var(--s-text-secondary); padding: 1px 6px; border-radius: var(--c-kbd-radius); background: var(--s-fill-hover); }
+.seg { display: flex; padding: 2px; gap: 2px; border-radius: 10px; background: var(--s-fill-hover); margin-left: 8px; }
+.seg span { height: 24px; padding: 0 10px; display: grid; place-items: center; border-radius: 8px; color: var(--c-tab-text); font: var(--s-type-body-strong); }
+.seg span.on { background: var(--c-tab-bg-active); color: var(--c-tab-text-active); box-shadow: var(--s-highlight-top); }
+.search { margin-left: auto; width: 320px; height: var(--c-input-h); display: flex; align-items: center; gap: 8px; padding: 0 6px 0 10px; border-radius: var(--c-input-radius); background: var(--c-input-bg); border: 1px solid var(--c-input-border); color: var(--c-input-placeholder); cursor: pointer; transition: background var(--s-motion-fast); }
+.search:hover { background: var(--s-fill-active); }
+.search .k { margin-left: auto; }
+kbd { display: inline-grid; place-items: center; min-width: var(--c-kbd-h); height: var(--c-kbd-h); padding: 0 5px; border-radius: var(--c-kbd-radius); border: 1px solid var(--c-kbd-border); font: 500 11px/1 var(--s-font-ui); color: var(--c-kbd-text); }
+.kgroup { display: inline-flex; gap: 3px; }
+.iconbtn { width: 28px; height: 28px; display: grid; place-items: center; border-radius: var(--c-button-radius); border: 0; background: transparent; color: var(--s-text-secondary); cursor: pointer; position: relative; transition: background var(--s-motion-fast); }
+.iconbtn:hover { background: var(--s-fill-hover); color: var(--s-text-primary); }
+.iconbtn .pip { position: absolute; top: 5px; right: 5px; width: 6px; height: 6px; border-radius: 50%; background: var(--s-state-waiting); box-shadow: 0 0 0 2px var(--c-window-bg); }
+
+/* ---------- Workspace (Zed) ---------- */
+.ws { display: grid; grid-template-columns: 264px minmax(0, 1fr) 288px; grid-template-rows: minmax(0, 1fr) 210px; gap: var(--c-panel-gap); padding: 0 var(--c-panel-gap) var(--c-panel-gap); height: calc(100vh - var(--c-titlebar-h)); min-height: 680px; }
+.panel { background: var(--c-panel-bg); -webkit-backdrop-filter: var(--c-panel-blur); backdrop-filter: var(--c-panel-blur); border: 1px solid var(--c-panel-border); border-radius: var(--c-panel-radius); box-shadow: var(--c-panel-shadow); display: flex; flex-direction: column; min-height: 0; overflow: hidden; position: relative; isolation: isolate; }
+.panel::after, .palette::after { content: ""; position: absolute; inset: 0; background-image: var(--c-grain); opacity: var(--c-grain-opacity); pointer-events: none; z-index: -1; }
+.ph { height: var(--c-panel-header-h); flex: none; display: flex; align-items: center; gap: 8px; padding: 0 8px 0 12px; font: var(--s-type-body-strong); position: relative; }
+.ph .grow { flex: 1; }
+.pb { flex: 1; overflow: auto; padding: 4px 6px 8px; position: relative; }
+.bottom { grid-column: 1 / -1; }
+
+/* Sidebar nav + rows (Linear) */
+.nav .row { color: var(--s-text-secondary); }
+.row { height: var(--c-row-h); display: flex; align-items: center; gap: 8px; padding: 0 var(--c-row-pad-x); border-radius: var(--c-row-radius); cursor: default; transition: background var(--s-motion-fast); }
+.row:hover { background: var(--c-row-bg-hover); }
+.row.sel { background: var(--c-row-bg-selected); color: var(--s-text-primary); }
+.row .n { margin-left: auto; font: var(--s-type-meta); color: var(--s-text-tertiary); }
+.group { display: flex; align-items: center; gap: 6px; padding: 14px var(--c-row-pad-x) 4px; }
+.task .id { font: var(--s-type-meta); color: var(--s-text-tertiary); min-width: 56px; flex: none; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.task .tt { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.avatar { width: 18px; height: 18px; border-radius: 50%; display: grid; place-items: center; font: 600 9px/1 var(--s-font-ui); background: var(--s-fill-selected-strong); color: var(--s-text-secondary); flex: none; }
+
+/* Session tabs */
+.tabs { display: flex; gap: 2px; align-items: center; height: var(--c-panel-header-h); padding: 0 6px; }
+.tab { height: var(--c-tab-h); display: flex; align-items: center; gap: 6px; padding: 0 10px; border-radius: var(--c-tab-radius); color: var(--c-tab-text); font: var(--s-type-body-strong); cursor: default; }
+.tab:hover { background: var(--s-fill-hover); }
+.tab.on { background: var(--c-tab-bg-active); color: var(--c-tab-text-active); }
+.divider { height: 1px; background: var(--s-border-subtle); flex: none; }
+
+/* Session header */
+.shead { padding: 14px 18px 12px; display: flex; gap: 12px; align-items: flex-start; }
+.shead h1 { font: var(--s-type-title); margin: 0; letter-spacing: -0.01em; }
+.shead .sub { display: flex; gap: 10px; margin-top: 4px; font: var(--s-type-meta); color: var(--s-text-tertiary); flex-wrap: wrap; }
+.shead .sub b { font-weight: 500; color: var(--s-text-secondary); }
+
+/* Badges */
+.badge { display: inline-flex; align-items: center; gap: 5px; height: var(--c-badge-h); padding: 0 7px; border-radius: var(--c-badge-radius); font: var(--s-type-label); white-space: nowrap; }
+.b-running { color: var(--s-state-running); background: var(--s-state-running-bg); }
+.b-waiting { color: var(--s-state-waiting); background: var(--s-state-waiting-bg); }
+.b-failed { color: var(--s-state-failed); background: var(--s-state-failed-bg); }
+.b-done { color: var(--s-state-done); background: var(--s-state-done-bg); }
+.b-review { color: var(--s-state-review); background: var(--s-state-review-bg); }
+.b-idle { color: var(--s-text-secondary); background: var(--s-fill-active); }
+
+/* Buttons */
+.btn { height: var(--c-button-h); padding: 0 var(--c-button-pad-x); border-radius: var(--c-button-radius); border: 1px solid var(--c-button-border); background: var(--c-button-bg); color: var(--c-button-text); font: var(--s-type-body-strong); display: inline-flex; align-items: center; gap: 8px; cursor: pointer; box-shadow: var(--s-highlight-top); transition: background var(--s-motion-fast), transform var(--s-motion-fast); }
+.btn:hover { background: var(--c-button-bg-hover); }
+.btn:active { transform: translateY(0.5px); }
+.btn:focus-visible, .search:focus-visible, .iconbtn:focus-visible { outline: none; box-shadow: var(--s-focus-ring); }
+.btn.primary { background: var(--c-button-primary-bg); color: var(--c-button-primary-text); border-color: transparent; }
+.btn.primary:hover { background: var(--c-button-primary-bg-hover); }
+.btn.primary kbd { border-color: rgba(0,0,0,.18); color: rgba(0,0,0,.55); }
+[data-theme="light"] .btn.primary kbd { border-color: rgba(255,255,255,.25); color: rgba(255,255,255,.7); }
+.btn.ghost { background: transparent; border-color: transparent; box-shadow: none; color: var(--s-text-secondary); }
+.btn.ghost:hover { background: var(--s-fill-hover); color: var(--s-text-primary); }
+
+/* Timeline (Warp) */
+.timeline { padding: 4px 18px 18px; display: grid; gap: 2px; }
+.ev { display: grid; grid-template-columns: 16px 1fr auto; gap: 12px; position: relative; padding: 6px 0; }
+.ev::before { content: ""; position: absolute; left: 7.5px; top: 22px; bottom: -8px; width: 1px; background: var(--c-timeline-line); }
+.ev:last-child::before { display: none; }
+.ev .dot { width: var(--c-timeline-dot); height: var(--c-timeline-dot); border-radius: 50%; margin: 6px 4px; background: var(--s-text-tertiary); }
+.ev .when { font: var(--s-type-meta); color: var(--s-text-tertiary); font-variant-numeric: tabular-nums; padding-top: 2px; }
+.ev .who { font-weight: 500; }
+
+.block { margin-top: 8px; border-radius: var(--c-block-radius); background: var(--c-block-bg); border: 1px solid var(--c-block-border); overflow: hidden; position: relative; }
+.block::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: var(--c-block-rail-w); background: var(--rail, transparent); }
+.block .bh { display: flex; align-items: center; gap: 8px; padding: 8px 12px; font: var(--s-type-code); cursor: pointer; }
+.block .bh .cmd { color: var(--s-text-primary); }
+.block .bh .prompt { color: var(--s-text-tertiary); }
+.block .bh .r { margin-left: auto; display: flex; gap: 8px; align-items: center; font: var(--s-type-meta); color: var(--s-text-tertiary); }
+.block .bb { border-top: 1px solid var(--c-block-border); padding: 8px 12px; font: var(--s-type-code); color: var(--s-text-secondary); background: var(--c-terminal-bg); }
+.block.collapsed .bb { display: none; }
+.block .chev { transition: transform var(--s-motion-fast); color: var(--s-text-tertiary); }
+.block.collapsed .chev { transform: rotate(-90deg); }
+.ln { display: block; white-space: pre; }
+.add { background: var(--s-diff-add-bg); color: var(--s-diff-add-text); }
+.del { background: var(--s-diff-del-bg); color: var(--s-diff-del-text); }
+.pass { color: var(--s-state-done); } .fail { color: var(--s-state-failed); } .info { color: var(--s-state-running); } .warn { color: var(--s-state-waiting); }
+
+.approval { margin-top: 8px; border-radius: var(--c-block-radius); border: 1px solid color-mix(in srgb, var(--s-state-waiting) 35%, transparent); background: var(--s-state-waiting-bg); padding: 12px; display: grid; gap: 10px; }
+.approval .kv { display: grid; grid-template-columns: 70px 1fr; row-gap: 4px; font: var(--s-type-meta); }
+.approval .kv span:nth-child(odd) { color: var(--s-text-tertiary); }
+.approval .kv span:nth-child(even) { color: var(--s-text-primary); }
+.actions { display: flex; gap: 8px; align-items: center; }
+
+/* Properties (Linear issue sidebar) */
+.props { display: grid; grid-template-columns: 96px 1fr; row-gap: 2px; padding: 4px 6px; }
+.props > span { height: var(--c-row-h); display: flex; align-items: center; gap: 6px; }
+.props > span:nth-child(odd) { color: var(--s-text-tertiary); padding-left: 6px; }
+.props > span:nth-child(even) { padding: 0 6px; border-radius: var(--c-row-radius); }
+.props > span:nth-child(even):hover { background: var(--c-row-bg-hover); }
+.check { display: flex; align-items: center; gap: 8px; }
+.check .dur { margin-left: auto; font: var(--s-type-meta); color: var(--s-text-tertiary); font-variant-numeric: tabular-nums; }
+
+/* Services / terminal dock */
+.svc .dotsvc { width: 7px; height: 7px; border-radius: 50%; }
+.term { flex: 1; overflow: auto; background: var(--c-terminal-bg); padding: 6px var(--c-terminal-pad) 10px; font: var(--s-type-code); }
+.term .block { margin-top: 6px; }
+
+/* ---------- Command palette (Raycast) ---------- */
+.scrim { position: fixed; inset: 0; background: rgba(0,0,0,.12); display: none; place-items: start center; padding-top: 14vh; z-index: 10; }
+.scrim.open { display: grid; animation: fade var(--s-motion-base); }
+.palette { width: var(--c-palette-w); max-width: calc(100vw - 32px); background: var(--c-overlay-bg); border: 1px solid var(--c-overlay-border); border-radius: var(--c-overlay-radius); box-shadow: var(--c-overlay-shadow); -webkit-backdrop-filter: var(--c-overlay-blur); backdrop-filter: var(--c-overlay-blur); overflow: hidden; position: relative; isolation: isolate; animation: pop var(--s-motion-enter); }
+.palette .in { height: var(--c-palette-input-h); display: flex; align-items: center; gap: 12px; padding: 0 16px; font: var(--s-type-input-lg); position: relative; }
+.palette .in .ph2 { color: var(--s-text-tertiary); }
+.palette .list { padding: 4px 8px 8px; position: relative; }
+.palette .grp { padding: 10px 10px 6px; font: var(--s-type-meta); color: var(--s-text-tertiary); }
+.palette .item { height: var(--c-row-h-lg); display: flex; align-items: center; gap: 12px; padding: 0 10px; border-radius: 10px; }
+.palette .item.sel { background: var(--c-row-bg-selected); }
+.palette .item .sub { color: var(--s-text-tertiary); }
+.palette .item .kind { margin-left: auto; color: var(--s-text-tertiary); font: var(--s-type-meta); }
+.palette .glyph { width: 22px; height: 22px; border-radius: 6px; display: grid; place-items: center; background: var(--s-fill-selected-strong); color: var(--s-text-primary); box-shadow: var(--s-highlight-top); }
+.palette .foot { display: flex; align-items: center; gap: 12px; height: 52px; padding: 0 8px 8px 8px; position: relative; font: var(--s-type-meta); color: var(--s-text-secondary); }
+.palette .foot .round { width: 36px; height: 36px; border-radius: 50%; border: 1px solid var(--c-overlay-border); display: grid; place-items: center; }
+.palette .foot .r { margin-left: auto; display: flex; gap: 14px; align-items: center; height: 36px; padding: 0 6px 0 14px; border-radius: var(--c-overlay-footer-radius); border: 1px solid var(--c-overlay-border); background: var(--s-fill-hover); color: var(--s-text-primary); font: var(--s-type-body-strong); }
+@keyframes fade { from { opacity: 0 } }
+@keyframes pop { from { opacity: 0; transform: translateY(-6px) scale(.985) } }
+
+/* ---------- Token sheet ---------- */
+.sheet { max-width: 1120px; padding: 48px 24px 80px; display: grid; gap: 36px; }
+.sheet h2 { font: var(--s-type-heading); margin: 0 0 12px; }
+.sw { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+.chip { border-radius: 10px; overflow: hidden; border: 1px solid var(--s-border-subtle); background: var(--s-surface-base); }
+.chip .c { height: 44px; }
+.chip .l { padding: 6px 8px; font: var(--s-type-meta); color: var(--s-text-secondary); }
+.chip .l code { display: block; font: 400 11px/16px var(--s-font-code); color: var(--s-text-tertiary); }
+.typerow { display: flex; align-items: baseline; gap: 16px; padding: 8px 0; border-bottom: 1px solid var(--s-border-subtle); }
+.typerow .k { width: 170px; flex: none; font: 400 11px/16px var(--s-font-code); color: var(--s-text-tertiary); }
+.states { display: flex; flex-wrap: wrap; gap: 8px; }
+@media (max-width: 960px) { .ws { grid-template-columns: 1fr; grid-template-rows: auto; height: auto; } .bottom { grid-column: auto; } .search { width: auto; } }
+</style>
+</head>
+<body>
+
+<!-- Iconos de estado: forma distinta por estado, no solo color -->
+<svg width="0" height="0" style="position:absolute">
+  <defs>
+    <symbol id="st-backlog" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-dasharray="2.2 2.2"/></symbol>
+    <symbol id="st-ready" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.5"/></symbol>
+    <symbol id="st-running" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 4.5a3.5 3.5 0 0 1 0 7z" fill="currentColor"/></symbol>
+    <symbol id="st-waiting" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M6.5 5.5v5M9.5 5.5v5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></symbol>
+    <symbol id="st-review" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 4.5a3.5 3.5 0 1 1-3.5 3.5H8z" fill="currentColor"/></symbol>
+    <symbol id="st-failed" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.75" fill="currentColor"/><path d="M5.8 5.8l4.4 4.4M10.2 5.8l-4.4 4.4" stroke="var(--s-surface-base)" stroke-width="1.6" stroke-linecap="round"/></symbol>
+    <symbol id="st-done" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.75" fill="currentColor"/><path d="M5.3 8.2l1.8 1.8 3.6-3.8" fill="none" stroke="var(--s-surface-base)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="ic-inbox" viewBox="0 0 16 16"><path d="M2.5 9.5l1.6-5.2a1 1 0 0 1 1-.8h5.8a1 1 0 0 1 1 .8l1.6 5.2v2.5a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1z M2.5 9.5h3l1 1.5h3l1-1.5h3" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></symbol>
+    <symbol id="ic-tasks" viewBox="0 0 16 16"><rect x="2.5" y="2.5" width="11" height="11" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M5.5 8l1.7 1.7 3.3-3.4" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="ic-agents" viewBox="0 0 16 16"><circle cx="6" cy="6" r="2.3" fill="none" stroke="currentColor" stroke-width="1.3"/><circle cx="11.2" cy="7" r="1.8" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M2 13c.6-2.2 2.2-3.3 4-3.3s3.4 1.1 4 3.3M10.2 10c1.6 0 3 .9 3.6 2.8" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></symbol>
+    <symbol id="ic-services" viewBox="0 0 16 16"><rect x="2.5" y="3" width="11" height="4" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.3"/><rect x="2.5" y="9" width="11" height="4" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.3"/><circle cx="5" cy="5" r=".8" fill="currentColor"/><circle cx="5" cy="11" r=".8" fill="currentColor"/></symbol>
+    <symbol id="ic-files" viewBox="0 0 16 16"><path d="M2.5 4.5a1 1 0 0 1 1-1h3l1.5 1.5h4.5a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></symbol>
+    <symbol id="ic-refs" viewBox="0 0 16 16"><rect x="2.5" y="2.5" width="11" height="11" rx="2" fill="none" stroke="currentColor" stroke-width="1.3"/><circle cx="6" cy="6.2" r="1.3" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M3 12l3.3-3.3 2.2 2.2 1.8-1.8L13 11.8" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/></symbol>
+    <symbol id="ic-search" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.3" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M10.3 10.3l3 3" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></symbol>
+    <symbol id="ic-chev" viewBox="0 0 16 16"><path d="M4.5 6.2L8 9.8l3.5-3.6" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="ic-branch" viewBox="0 0 16 16"><circle cx="5" cy="4" r="1.6" fill="none" stroke="currentColor" stroke-width="1.3"/><circle cx="5" cy="12" r="1.6" fill="none" stroke="currentColor" stroke-width="1.3"/><circle cx="11" cy="6" r="1.6" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M5 5.6v4.8M11 7.6c0 2-2 2.4-6 2.8" fill="none" stroke="currentColor" stroke-width="1.3"/></symbol>
+    <symbol id="ic-sun" viewBox="0 0 16 16"><circle cx="8" cy="8" r="3" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M8 1.5v1.5M8 13v1.5M1.5 8H3M13 8h1.5M3.4 3.4l1 1M11.6 11.6l1 1M3.4 12.6l1-1M11.6 4.4l1-1" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></symbol>
+  </defs>
+</svg>
+
+<header class="titlebar">
+  <div class="appicon">R</div>
+  <div class="crumbs"><span>averyn-sandbox</span><span class="sep">/</span><span class="branch">rascal/ave-124</span></div>
+  <div class="seg"><span class="on">Build</span><span>Review</span><span>Design</span></div>
+  <div class="search" tabindex="0" id="open-palette"><svg class="i"><use href="#ic-search"/></svg>Buscar o ejecutar…<span class="kgroup k"><kbd>Ctrl</kbd><kbd>K</kbd></span></div>
+  <button class="iconbtn" title="Inbox"><svg class="i"><use href="#ic-inbox"/></svg><span class="pip"></span></button>
+  <button class="iconbtn" id="theme" title="Cambiar tema"><svg class="i"><use href="#ic-sun"/></svg></button>
+</header>
+
+<div class="ws">
+  <!-- Left dock: navegación + tareas (Linear) -->
+  <section class="panel lit">
+    <div class="pb nav" style="padding-top:8px">
+      <div class="row"><svg class="i"><use href="#ic-inbox"/></svg>Inbox<span class="n">3</span></div>
+      <div class="row sel"><svg class="i"><use href="#ic-tasks"/></svg>Tareas<span class="n">12</span></div>
+      <div class="row"><svg class="i"><use href="#ic-agents"/></svg>Agentes<span class="n">2 activos</span></div>
+      <div class="row"><svg class="i"><use href="#ic-services"/></svg>Servicios</div>
+      <div class="row"><svg class="i"><use href="#ic-files"/></svg>Archivos</div>
+      <div class="row"><svg class="i"><use href="#ic-refs"/></svg>Referencias</div>
+
+      <div class="group"><svg class="i" style="color:var(--s-state-running)"><use href="#st-running"/></svg><span class="label">En curso</span><span class="meta">2</span></div>
+      <div class="row task sel"><svg class="i" style="color:var(--s-state-running)"><use href="#st-running"/></svg><span class="id">AVE-124</span><span class="tt">Login E2E con cuenta de prueba</span><span class="avatar" title="Codex">CX</span></div>
+      <div class="row task"><svg class="i" style="color:var(--s-state-waiting)"><use href="#st-waiting"/></svg><span class="id">AVE-127</span><span class="tt">Middleware de sesión</span><span class="avatar" title="OpenCode">OC</span></div>
+      <div class="group"><svg class="i" style="color:var(--s-state-review)"><use href="#st-review"/></svg><span class="label">En revisión</span><span class="meta">1</span></div>
+      <div class="row task"><svg class="i" style="color:var(--s-state-review)"><use href="#st-review"/></svg><span class="id">AVE-121</span><span class="tt">Validación del registro</span><span class="avatar" title="Claude">CL</span></div>
+      <div class="group"><svg class="i" style="color:var(--s-text-secondary)"><use href="#st-ready"/></svg><span class="label">Listas</span><span class="meta">3</span></div>
+      <div class="row task"><svg class="i" style="color:var(--s-text-secondary)"><use href="#st-ready"/></svg><span class="id">AVE-130</span><span class="tt">Responsive del dashboard</span></div>
+      <div class="row task"><svg class="i" style="color:var(--s-state-failed)"><use href="#st-failed"/></svg><span class="id">AVE-119</span><span class="tt">Migración tabla devices</span></div>
+      <div class="row task"><svg class="i" style="color:var(--s-text-tertiary)"><use href="#st-backlog"/></svg><span class="id">AVE-133</span><span class="tt t2">Exportar reportes PDF</span></div>
+    </div>
+  </section>
+
+  <!-- Centro: sesiones (Zed) + timeline (Warp) -->
+  <section class="panel">
+    <div class="tabs">
+      <span class="tab on"><svg class="i" style="color:var(--s-state-running)"><use href="#st-running"/></svg>AVE-124 · Codex</span>
+      <span class="tab"><svg class="i" style="color:var(--s-state-waiting)"><use href="#st-waiting"/></svg>AVE-127 · OpenCode</span>
+      <span class="tab"><svg class="i" style="color:var(--s-state-review)"><use href="#st-review"/></svg>AVE-121 · Claude</span>
+    </div>
+    <div class="divider"></div>
+    <div class="pb" style="padding:0">
+      <div class="shead">
+        <div style="flex:1">
+          <h1>Login E2E con cuenta de prueba</h1>
+          <div class="sub"><span>AVE-124</span><span>Implementador <b>Codex</b></span><span>Planner <b>Claude</b></span><span class="mono">worktree ave-124</span><span>4 m 12 s</span></div>
+        </div>
+        <span class="badge b-running"><svg class="i" style="width:12px;height:12px"><use href="#st-running"/></svg>En curso</span>
+        <button class="btn">Detener</button>
+      </div>
+      <div class="timeline">
+        <div class="ev"><span class="dot" style="background:var(--s-state-review)"></span><div><span class="who">Claude · planner</span> <span class="t2">entregó el plan: 3 pasos, criterios auth-success y auth-failure.</span></div><span class="when">21:14</span></div>
+        <div class="ev"><span class="dot"></span><div><span class="who">Codex</span> <span class="t2">editó</span> <span class="mono">tests/e2e/login.spec.ts</span>
+          <div class="block" style="--rail:var(--s-border-strong)"><div class="bh"><svg class="i chev"><use href="#ic-chev"/></svg><span class="cmd">login.spec.ts</span><span class="r"><span class="pass">+2</span><span class="fail">−1</span></span></div>
+            <div class="bb"><span class="ln add">+ await page.getByLabel('Email').fill(testUser.email)</span><span class="ln add">+ await expect(page).toHaveURL('/dashboard')</span><span class="ln del">- await page.waitForTimeout(3000)</span></div></div>
+        </div><span class="when">21:15</span></div>
+        <div class="ev"><span class="dot" style="background:var(--s-state-failed)"></span><div><span class="who">Codex</span> <span class="t2">ejecutó una prueba</span>
+          <div class="block" style="--rail:var(--s-state-failed)"><div class="bh"><svg class="i chev"><use href="#ic-chev"/></svg><span class="prompt">$</span><span class="cmd">pnpm playwright test login</span><span class="r"><span class="badge b-failed">1 falló</span>8.4 s</span></div>
+            <div class="bb"><span class="ln"><span class="pass">✓</span> auth-success › inicia sesión con usuario de prueba <span class="t3">(2.1s)</span></span><span class="ln"><span class="fail">✕</span> auth-failure › bloquea credenciales inválidas <span class="t3">(5.0s)</span></span><span class="ln t3">  Expected text "Credenciales inválidas" · Received ""</span></div></div>
+          <div class="meta" style="margin-top:6px">Reparación automática 1 de 2</div>
+        </div><span class="when">21:16</span></div>
+        <div class="ev"><span class="dot" style="background:var(--s-state-waiting)"></span><div><span class="who">Codex</span> <span class="t2">solicita permiso</span>
+          <div class="approval">
+            <div class="kv"><span>Acción</span><span>Escribir archivo</span><span>Destino</span><span class="mono">.env.test</span><span>Riesgo</span><span style="color:var(--s-state-waiting)">Medio · fuera del worktree</span><span>Caduca</span><span>en 9 min</span></div>
+            <div class="actions"><button class="btn primary">Aprobar una vez <kbd>↵</kbd></button><button class="btn">Rechazar</button><button class="btn ghost">Ver diff</button></div>
+          </div>
+        </div><span class="when">21:17</span></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Right dock: propiedades (Linear) -->
+  <section class="panel">
+    <div class="ph">Detalle<span class="grow"></span><span class="meta">AVE-124</span></div>
+    <div class="pb">
+      <div class="props">
+        <span>Estado</span><span><svg class="i" style="color:var(--s-state-running)"><use href="#st-running"/></svg>En curso</span>
+        <span>Prioridad</span><span>Alta</span>
+        <span>Responsable</span><span><span class="avatar">CX</span>Codex</span>
+        <span>Revisor</span><span><span class="avatar">OC</span>OpenCode</span>
+        <span>Depende de</span><span><svg class="i" style="color:var(--s-state-done)"><use href="#st-done"/></svg>AVE-119</span>
+        <span>Rama</span><span class="mono" style="font-size:12px"><svg class="i t3"><use href="#ic-branch"/></svg>rascal/ave-124</span>
+      </div>
+      <div class="group"><span class="label">Checks obligatorios</span></div>
+      <div class="row check"><svg class="i" style="color:var(--s-state-done)"><use href="#st-done"/></svg>lint + tsc<span class="dur">6.2 s</span></div>
+      <div class="row check"><svg class="i" style="color:var(--s-state-done)"><use href="#st-done"/></svg>vitest<span class="dur">3.9 s</span></div>
+      <div class="row check"><svg class="i" style="color:var(--s-state-failed)"><use href="#st-failed"/></svg>playwright · login<span class="dur">8.4 s</span></div>
+      <div class="row check"><svg class="i" style="color:var(--s-text-tertiary)"><use href="#st-backlog"/></svg><span class="t2">revisión cruzada</span><span class="dur">pendiente</span></div>
+      <div class="group"><span class="label">Criterios de aceptación</span></div>
+      <div class="row check"><svg class="i" style="color:var(--s-state-done)"><use href="#st-done"/></svg>Inicia sesión con usuario de prueba</div>
+      <div class="row check"><svg class="i" style="color:var(--s-text-secondary)"><use href="#st-ready"/></svg>Bloquea credenciales inválidas</div>
+    </div>
+  </section>
+
+  <!-- Bottom dock: servicios + terminal (Warp) -->
+  <section class="panel bottom svc">
+    <div class="tabs">
+      <span class="tab on"><span class="dotsvc" style="background:var(--s-state-done)"></span>frontend <span class="t3 mono">:3000</span></span>
+      <span class="tab"><span class="dotsvc" style="background:var(--s-state-done)"></span>api <span class="t3 mono">:4000</span></span>
+      <span class="tab"><span class="dotsvc" style="background:var(--s-state-failed)"></span>worker</span>
+      <span class="tab">Terminal</span>
+      <span style="flex:1"></span>
+      <button class="btn ghost">Reiniciar</button>
+    </div>
+    <div class="divider"></div>
+    <div class="term">
+      <div class="block" style="--rail:var(--s-state-done)"><div class="bh"><svg class="i chev"><use href="#ic-chev"/></svg><span class="prompt">$</span><span class="cmd">pnpm dev</span><span class="r"><span class="badge b-done">activo</span>PID 18244 · 2 h</span></div>
+        <div class="bb"><span class="ln"><span class="info">▲</span> Local: http://localhost:3000</span><span class="ln"><span class="pass">✓</span> Ready in 1.8s</span><span class="ln"><span class="warn">⚠</span> Fast Refresh had to perform a full reload</span><span class="ln"><span class="pass">✓</span> Compiled /dashboard in 412ms</span></div></div>
+    </div>
+  </section>
+</div>
+
+<!-- Paleta de comandos -->
+<div class="scrim" id="scrim">
+  <div class="palette" role="dialog" aria-label="Paleta de comandos">
+    <div class="in"><svg class="i" style="width:18px;height:18px;color:var(--s-text-tertiary)"><use href="#ic-search"/></svg><span class="ph2">Buscar tareas, agentes, comandos…</span><span style="margin-left:auto" class="kgroup"><span class="meta" style="margin-right:6px">Preguntar a Claude</span><kbd>Tab</kbd></span></div>
+    <div class="divider"></div>
+    <div class="list">
+      <div class="grp">Sugerencias</div>
+      <div class="item sel"><span class="glyph"><svg class="i" style="width:14px;height:14px"><use href="#st-waiting"/></svg></span>Responder aprobación<span class="sub">AVE-124 · Codex</span><span class="kind">Acción</span></div>
+      <div class="item"><span class="glyph"><svg class="i" style="width:14px;height:14px"><use href="#ic-tasks"/></svg></span>Nueva tarea<span class="sub">averyn-sandbox</span><span class="kgroup"><kbd>C</kbd></span><span class="kind">Comando</span></div>
+      <div class="item"><span class="glyph"><svg class="i" style="width:14px;height:14px"><use href="#ic-agents"/></svg></span>Asignar a agente<span class="sub">Codex, OpenCode, Claude</span><span class="kind">Comando</span></div>
+      <div class="item"><span class="glyph"><svg class="i" style="width:14px;height:14px"><use href="#ic-services"/></svg></span>Iniciar todos los servicios<span class="sub">frontend, api, worker</span><span class="kind">Servicio</span></div>
+      <div class="grp">Tareas</div>
+      <div class="item"><span class="glyph"><svg class="i" style="width:14px;height:14px;color:var(--s-state-review)"><use href="#st-review"/></svg></span>AVE-121<span class="sub">Validación del registro</span><span class="kind">En revisión</span></div>
+      <div class="item"><span class="glyph"><svg class="i" style="width:14px;height:14px;color:var(--s-state-failed)"><use href="#st-failed"/></svg></span>AVE-119<span class="sub">Migración tabla devices</span><span class="kind">Bloqueada</span></div>
+    </div>
+    <div class="foot"><span class="round"><span class="appicon" style="width:18px;height:18px;font-size:9px">R</span></span><span class="r"><span>Abrir <kbd>↵</kbd></span><span>Acciones <span class="kgroup"><kbd>Ctrl</kbd><kbd>K</kbd></span></span></span></div>
+  </div>
+</div>
+
+<main class="sheet">
+  <section><h2>Paleta sobre el escritorio (ventana Acrylic)</h2>
+    <div id="stage" style="background:var(--s-backdrop);border-radius:20px;padding:72px 24px;display:grid;place-items:center;overflow:hidden"></div>
+  </section>
+  <section><h2>Superficies (semánticos)</h2><div class="sw" id="sw-surface"></div></section>
+  <section><h2>Texto y acción</h2><div class="sw" id="sw-text"></div></section>
+  <section><h2>Estados · forma + color</h2>
+    <div class="states">
+      <span class="badge b-idle"><svg class="i" style="width:12px;height:12px"><use href="#st-backlog"/></svg>Pendiente</span>
+      <span class="badge b-idle"><svg class="i" style="width:12px;height:12px"><use href="#st-ready"/></svg>Lista</span>
+      <span class="badge b-running"><svg class="i" style="width:12px;height:12px"><use href="#st-running"/></svg>En curso</span>
+      <span class="badge b-waiting"><svg class="i" style="width:12px;height:12px"><use href="#st-waiting"/></svg>Espera aprobación</span>
+      <span class="badge b-review"><svg class="i" style="width:12px;height:12px"><use href="#st-review"/></svg>En revisión</span>
+      <span class="badge b-failed"><svg class="i" style="width:12px;height:12px"><use href="#st-failed"/></svg>Falló</span>
+      <span class="badge b-done"><svg class="i" style="width:12px;height:12px"><use href="#st-done"/></svg>Terminada</span>
+    </div>
+  </section>
+  <section><h2>Tipografía · Inter / JetBrains Mono</h2>
+    <div class="typerow"><span class="k">--s-type-title 17/24</span><span style="font:var(--s-type-title)">Login E2E con cuenta de prueba</span></div>
+    <div class="typerow"><span class="k">--s-type-input-lg 15/22</span><span style="font:var(--s-type-input-lg)">Buscar tareas, agentes, comandos…</span></div>
+    <div class="typerow"><span class="k">--s-type-heading 14/20</span><span style="font:var(--s-type-heading)">Checks obligatorios</span></div>
+    <div class="typerow"><span class="k">--s-type-body 13/20</span><span style="font:var(--s-type-body)">Codex editó tests/e2e/login.spec.ts y ejecutó la suite.</span></div>
+    <div class="typerow"><span class="k">--s-type-meta 12/16</span><span style="font:var(--s-type-meta);color:var(--s-text-tertiary)">AVE-124 · Implementador Codex · 4 m 12 s</span></div>
+    <div class="typerow"><span class="k">--s-type-label 11/16</span><span class="label">EN CURSO</span></div>
+    <div class="typerow"><span class="k">--s-type-code 12/19</span><span style="font:var(--s-type-code)">git worktree add ../ave-124 -b rascal/ave-124</span></div>
+  </section>
+  <section><h2>Componentes</h2>
+    <div class="actions" style="flex-wrap:wrap">
+      <button class="btn primary">Aprobar una vez <kbd>↵</kbd></button>
+      <button class="btn">Rechazar</button>
+      <button class="btn ghost">Cancelar</button>
+      <span class="kgroup"><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>P</kbd></span>
+    </div>
+  </section>
+</main>
+
+<script>
+  const root = document.documentElement;
+  const surf = ['glass-panel','glass-overlay','glass-sunken','glass-border','fill-hover','fill-selected','border-default'];
+  const text = ['text-primary','text-secondary','text-tertiary','accent','state-running','state-waiting','state-failed','state-done','state-review'];
+  function draw() {
+    const cs = getComputedStyle(root);
+    for (const [id, list] of [['sw-surface', surf], ['sw-text', text]]) {
+      document.getElementById(id).innerHTML = list.map(n => {
+        const v = cs.getPropertyValue('--s-' + n).trim();
+        const short = v.length > 48 ? v.slice(0, 46) + '…' : v;
+        return `<div class="chip"><div class="c" style="background:var(--s-backdrop);background-size:600px 300px"><div style="height:100%;background:${v};backdrop-filter:blur(16px)"></div></div><div class="l">${n}<code>${short}</code></div></div>`;
+      }).join('');
+    }
+  }
+  draw();
+  document.getElementById('theme').onclick = () => {
+    if (root.dataset.theme === 'light') delete root.dataset.theme; else root.dataset.theme = 'light';
+    draw();
+  };
+  const scrim = document.getElementById('scrim');
+  const toggle = (open) => scrim.classList.toggle('open', open ?? !scrim.classList.contains('open'));
+  document.getElementById('open-palette').onclick = () => toggle(true);
+  scrim.onclick = (e) => { if (e.target === scrim) toggle(false); };
+  addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); toggle(); }
+    if (e.key === 'Escape') toggle(false);
+  });
+  document.querySelectorAll('.block .bh').forEach(h => h.onclick = () => h.parentElement.classList.toggle('collapsed'));
+  const clone = document.querySelector('.palette').cloneNode(true);
+  clone.style.animation = 'none';
+  document.getElementById('stage').appendChild(clone);
+  if (location.hash === '#palette') toggle(true);
+  if (location.hash === '#stage') document.getElementById('stage').scrollIntoView();
+</script>
+</body>
+</html>

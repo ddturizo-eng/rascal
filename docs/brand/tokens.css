@@ -1,0 +1,399 @@
+/*
+ * Rascal design tokens · v0.2 (20/11/2026)
+ *
+ * Dirección: docs/brand/DESIGN_DIRECTION.md
+ *   Visual Raycast · Jerarquía Linear · Paneles Zed · Terminal Warp
+ *
+ * Tres niveles. Cada nivel solo consume el anterior:
+ *   1. Primitivos   --p-*   valores crudos. Nunca se usan directamente en componentes.
+ *   2. Semánticos   --s-*   significado: superficie, texto, borde, acción, estado.
+ *   3. Componentes  --c-*   lo que leen botones, filas, paneles, terminal...
+ *
+ * Tema oscuro por defecto. El tema claro solo redefine semánticos.
+ * Al final, alias con nombres de shadcn/ui para que sus componentes los tomen.
+ */
+
+/* =====================================================================
+   1. PRIMITIVOS
+   ===================================================================== */
+:root {
+  /* Neutros: escala gris casi pura, levemente fría (estilo Raycast) */
+  --p-gray-1000: #070708;
+  --p-gray-950: #0b0b0c;
+  --p-gray-925: #0f0f10;
+  --p-gray-900: #131315;
+  --p-gray-875: #17171a;
+  --p-gray-850: #1c1c1f;
+  --p-gray-800: #232327;
+  --p-gray-750: #2b2b30;
+  --p-gray-700: #36363c;
+  --p-gray-600: #4a4a51;
+  --p-gray-500: #6c6c74;
+  --p-gray-400: #8e8e96;
+  --p-gray-300: #b3b3ba;
+  --p-gray-200: #d5d5da;
+  --p-gray-100: #ebebee;
+  --p-gray-50: #f6f6f8;
+  --p-gray-0: #ffffff;
+
+  /* Blanco y negro con alfa: la profundidad sale de capas translúcidas */
+  --p-white-a02: rgba(255, 255, 255, 0.02);
+  --p-white-a04: rgba(255, 255, 255, 0.04);
+  --p-white-a06: rgba(255, 255, 255, 0.06);
+  --p-white-a08: rgba(255, 255, 255, 0.08);
+  --p-white-a10: rgba(255, 255, 255, 0.10);
+  --p-white-a14: rgba(255, 255, 255, 0.14);
+  --p-white-a20: rgba(255, 255, 255, 0.20);
+  --p-white-a40: rgba(255, 255, 255, 0.40);
+  --p-white-a62: rgba(255, 255, 255, 0.62);
+  --p-white-a92: rgba(255, 255, 255, 0.92);
+  --p-black-a30: rgba(0, 0, 0, 0.30);
+  --p-black-a50: rgba(0, 0, 0, 0.50);
+  --p-black-a70: rgba(0, 0, 0, 0.70);
+
+  /* Marca (logo): crema cálido sobre tinta. Único toque cálido del sistema */
+  --p-cream-300: #f6f1e7;
+  --p-cream-400: #ece6da;
+  --p-cream-500: #d9d1c1;
+  --p-ink: #0c0c0b;
+
+  /* Tonos de estado */
+  --p-blue-400: #6aa4ff;
+  --p-blue-500: #4d8df5;
+  --p-amber-400: #f7bd55;
+  --p-amber-500: #e6a536;
+  --p-red-400: #ff6f66;
+  --p-red-500: #ec5248;
+  --p-green-400: #52cf8e;
+  --p-green-500: #35b673;
+  --p-teal-400: #45c9c1;
+  --p-teal-500: #2cb0a8;
+
+  /* Tipografía */
+  --p-font-sans: "Inter", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+  --p-font-mono: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+  --p-size-11: 11px;
+  --p-size-12: 12px;
+  --p-size-13: 13px;
+  --p-size-14: 14px;
+  --p-size-15: 15px;
+  --p-size-17: 17px;
+  --p-size-20: 20px;
+  --p-size-24: 24px;
+  --p-weight-400: 400;
+  --p-weight-500: 500;
+  --p-weight-600: 600;
+
+  /* Espaciado: rejilla de 4 px */
+  --p-space-0: 0;
+  --p-space-2: 2px;
+  --p-space-4: 4px;
+  --p-space-6: 6px;
+  --p-space-8: 8px;
+  --p-space-10: 10px;
+  --p-space-12: 12px;
+  --p-space-16: 16px;
+  --p-space-20: 20px;
+  --p-space-24: 24px;
+  --p-space-32: 32px;
+  --p-space-40: 40px;
+
+  /* Tamaños */
+  --p-size-row: 30px;
+  --p-size-row-lg: 40px;
+  --p-size-control: 28px;
+  --p-size-control-lg: 34px;
+  --p-size-header: 36px;
+  --p-size-titlebar: 40px;
+  --p-size-icon: 16px;
+  --p-size-app-icon: 22px;
+
+  /* Radios: generosos y concéntricos (ventana > panel > fila > kbd) */
+  --p-radius-4: 4px;
+  --p-radius-6: 6px;
+  --p-radius-8: 8px;
+  --p-radius-10: 10px;
+  --p-radius-12: 12px;
+  --p-radius-16: 16px;
+  --p-radius-full: 999px;
+
+  /* Sombras */
+  --p-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.40);
+  --p-shadow-md: 0 8px 24px rgba(0, 0, 0, 0.45);
+  --p-shadow-lg: 0 24px 64px rgba(0, 0, 0, 0.60), 0 2px 8px rgba(0, 0, 0, 0.40);
+
+  /* Vidrio: grano sutil para que el desenfoque no se vea plano */
+  --p-grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 .5 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+  --p-grain-opacity: 0.035;
+  --p-blur-panel: 32px;
+  --p-blur-overlay: 48px;
+
+  /* Movimiento */
+  --p-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --p-duration-100: 100ms;
+  --p-duration-160: 160ms;
+  --p-duration-240: 240ms;
+}
+
+/* =====================================================================
+   2. SEMÁNTICOS (oscuro)
+   ===================================================================== */
+:root {
+  color-scheme: dark;
+
+  /* Fondos y superficies: 4 alturas */
+  --s-bg-app: var(--p-gray-950);           /* detrás de todo */
+  --s-surface-sunken: var(--p-gray-925);   /* terminal, áreas de código */
+  --s-surface-base: var(--p-gray-900);     /* paneles */
+  --s-surface-raised: var(--p-gray-850);   /* cabeceras, tarjetas dentro de panel */
+  --s-surface-overlay: rgba(26, 26, 29, 0.94); /* paleta, menús, popovers */
+
+  /* Luz ambiental: brillo cenital muy suave, solo en contenedores grandes */
+  --s-ambient: radial-gradient(120% 70% at 50% -20%, var(--p-white-a06), transparent 60%);
+  --s-highlight-top: inset 0 1px 0 var(--p-white-a06);   /* filo de luz superior */
+
+  /* Vidrio (estilo Raycast). En la app real, lo que se ve detrás es el
+     escritorio a través de la ventana Acrylic/Mica de Windows (ver ADR-007).
+     --s-backdrop solo simula ese fondo en la vista previa. */
+  --s-backdrop:
+    linear-gradient(118deg, transparent 0 38%, rgba(255,255,255,.10) 38.3%, transparent 38.8%),
+    radial-gradient(55% 45% at 20% 0%, #55555a 0%, transparent 70%),
+    radial-gradient(45% 60% at 100% 35%, #46464b 0%, transparent 70%),
+    radial-gradient(50% 50% at 0% 75%, #333337 0%, transparent 70%),
+    linear-gradient(160deg, #26262a 0%, #0f0f11 55%, #050506 100%);
+  /* Regla: la luz es un matiz, no un foco. Ningún punto de una superficie
+     supera ~#3a3a3e en el tema oscuro; el texto siempre conserva contraste AA. */
+  --s-glass-overlay: linear-gradient(165deg, rgba(64, 64, 69, 0.40) 0%, rgba(24, 24, 27, 0.76) 40%, rgba(10, 10, 11, 0.88) 100%);
+  --s-glass-panel: linear-gradient(165deg, rgba(34, 34, 38, 0.60) 0%, rgba(17, 17, 19, 0.84) 35%, rgba(12, 12, 13, 0.88) 100%);
+  --s-glass-sunken: rgba(6, 6, 7, 0.62);
+  --s-glass-blur-panel: blur(var(--p-blur-panel)) saturate(140%);
+  --s-glass-blur-overlay: blur(var(--p-blur-overlay)) saturate(150%);
+  --s-glass-border: rgba(255, 255, 255, 0.11);
+  --s-glass-edge: inset 0 1px 0 rgba(255, 255, 255, 0.10), inset 0 0 0 1px rgba(255, 255, 255, 0.03);
+
+  /* Capas de interacción (se superponen a cualquier superficie) */
+  --s-fill-hover: var(--p-white-a04);
+  --s-fill-active: var(--p-white-a06);
+  --s-fill-selected: var(--p-white-a08);
+  --s-fill-selected-strong: var(--p-white-a10);
+
+  /* Texto */
+  --s-text-primary: var(--p-white-a92);
+  --s-text-secondary: var(--p-white-a62);
+  --s-text-tertiary: var(--p-white-a40);   /* metadatos, nunca texto esencial */
+  --s-text-on-accent: var(--p-ink);
+
+  /* Bordes: bajo contraste */
+  --s-border-subtle: var(--p-white-a06);
+  --s-border-default: var(--p-white-a10);
+  --s-border-strong: var(--p-white-a14);
+
+  /* Acción principal: crema del logo */
+  --s-accent: var(--p-cream-400);
+  --s-accent-hover: var(--p-cream-300);
+  --s-accent-pressed: var(--p-cream-500);
+
+  /* Foco: anillo visible, no solo color de fondo */
+  --s-focus-ring: 0 0 0 1px var(--p-gray-950), 0 0 0 3px rgba(236, 230, 218, 0.45);
+
+  /* Estados (siempre acompañados de icono o forma, nunca solo color) */
+  --s-state-running: var(--p-blue-400);
+  --s-state-waiting: var(--p-amber-400);
+  --s-state-failed: var(--p-red-400);
+  --s-state-done: var(--p-green-400);
+  --s-state-review: var(--p-teal-400);
+  --s-state-idle: var(--p-gray-500);
+  --s-state-running-bg: rgba(106, 164, 255, 0.12);
+  --s-state-waiting-bg: rgba(247, 189, 85, 0.12);
+  --s-state-failed-bg: rgba(255, 111, 102, 0.12);
+  --s-state-done-bg: rgba(82, 207, 142, 0.12);
+  --s-state-review-bg: rgba(69, 201, 193, 0.12);
+
+  /* Diff */
+  --s-diff-add-bg: rgba(82, 207, 142, 0.10);
+  --s-diff-add-text: var(--p-green-400);
+  --s-diff-del-bg: rgba(255, 111, 102, 0.10);
+  --s-diff-del-text: var(--p-red-400);
+
+  /* Tipografía semántica */
+  --s-font-ui: var(--p-font-sans);
+  --s-font-code: var(--p-font-mono);
+  --s-type-title: var(--p-weight-600) var(--p-size-17) / 24px var(--p-font-sans);
+  --s-type-heading: var(--p-weight-600) var(--p-size-14) / 20px var(--p-font-sans);
+  --s-type-body: var(--p-weight-400) var(--p-size-13) / 20px var(--p-font-sans);
+  --s-type-body-strong: var(--p-weight-500) var(--p-size-13) / 20px var(--p-font-sans);
+  --s-type-meta: var(--p-weight-400) var(--p-size-12) / 16px var(--p-font-sans);
+  --s-type-label: var(--p-weight-500) var(--p-size-11) / 16px var(--p-font-sans);
+  --s-type-code: var(--p-weight-400) var(--p-size-12) / 19px var(--p-font-mono);
+  --s-type-input-lg: var(--p-weight-400) var(--p-size-15) / 22px var(--p-font-sans);
+
+  /* Movimiento */
+  --s-motion-fast: var(--p-duration-100) var(--p-ease-out);
+  --s-motion-base: var(--p-duration-160) var(--p-ease-out);
+  --s-motion-enter: var(--p-duration-240) var(--p-ease-out);
+}
+
+/* Tema claro: solo semánticos */
+:root[data-theme="light"] {
+  color-scheme: light;
+  --s-bg-app: #ececef;
+  --s-surface-sunken: #f4f4f6;
+  --s-surface-base: #fbfbfc;
+  --s-surface-raised: #ffffff;
+  --s-surface-overlay: rgba(255, 255, 255, 0.96);
+  --s-ambient: radial-gradient(120% 70% at 50% -20%, rgba(255, 255, 255, 0.9), transparent 60%);
+  --s-highlight-top: inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  --s-backdrop:
+    linear-gradient(118deg, transparent 0 38%, rgba(255,255,255,.6) 38.3%, transparent 38.8%),
+    radial-gradient(60% 55% at 12% 0%, #ffffff 0%, transparent 70%),
+    radial-gradient(45% 60% at 100% 35%, #d4d4d9 0%, transparent 70%),
+    linear-gradient(160deg, #e9e9ec 0%, #c9c9ce 55%, #b4b4ba 100%);
+  --s-glass-overlay: linear-gradient(165deg, rgba(255, 255, 255, 0.62) 0%, rgba(246, 246, 248, 0.82) 45%, rgba(240, 240, 243, 0.9) 100%);
+  --s-glass-panel: linear-gradient(165deg, rgba(255, 255, 255, 0.58) 0%, rgba(248, 248, 250, 0.84) 45%, rgba(244, 244, 246, 0.9) 100%);
+  --s-glass-sunken: rgba(255, 255, 255, 0.7);
+  --s-glass-border: rgba(0, 0, 0, 0.08);
+  --s-glass-edge: inset 0 1px 0 rgba(255, 255, 255, 0.9), inset 0 0 0 1px rgba(255, 255, 255, 0.3);
+  --s-fill-hover: rgba(0, 0, 0, 0.035);
+  --s-fill-active: rgba(0, 0, 0, 0.05);
+  --s-fill-selected: rgba(0, 0, 0, 0.06);
+  --s-fill-selected-strong: rgba(0, 0, 0, 0.08);
+  --s-text-primary: rgba(0, 0, 0, 0.88);
+  --s-text-secondary: rgba(0, 0, 0, 0.58);
+  --s-text-tertiary: rgba(0, 0, 0, 0.40);
+  --s-text-on-accent: var(--p-cream-400);
+  --s-border-subtle: rgba(0, 0, 0, 0.06);
+  --s-border-default: rgba(0, 0, 0, 0.10);
+  --s-border-strong: rgba(0, 0, 0, 0.16);
+  --s-accent: var(--p-ink);
+  --s-accent-hover: #26262a;
+  --s-accent-pressed: #000000;
+  --s-focus-ring: 0 0 0 1px #ffffff, 0 0 0 3px rgba(12, 12, 11, 0.35);
+  --s-state-running: #2f6fd6;
+  --s-state-waiting: #a86e0e;
+  --s-state-failed: #cc3a30;
+  --s-state-done: #1f8a52;
+  --s-state-review: #16857e;
+  --s-state-idle: #8b8b93;
+  --s-state-running-bg: rgba(47, 111, 214, 0.10);
+  --s-state-waiting-bg: rgba(168, 110, 14, 0.11);
+  --s-state-failed-bg: rgba(204, 58, 48, 0.10);
+  --s-state-done-bg: rgba(31, 138, 82, 0.10);
+  --s-state-review-bg: rgba(22, 133, 126, 0.10);
+  --s-diff-add-bg: rgba(31, 138, 82, 0.09);
+  --s-diff-add-text: #1f8a52;
+  --s-diff-del-bg: rgba(204, 58, 48, 0.09);
+  --s-diff-del-text: #cc3a30;
+}
+
+/* =====================================================================
+   3. COMPONENTES
+   ===================================================================== */
+:root {
+  /* Ventana y paneles (Zed) */
+  --c-window-bg: var(--s-backdrop);       /* app real: transparente sobre Acrylic */
+  --c-titlebar-h: var(--p-size-titlebar);
+  --c-panel-bg: var(--s-glass-panel);
+  --c-panel-blur: var(--s-glass-blur-panel);
+  --c-panel-radius: var(--p-radius-12);
+  --c-panel-border: var(--s-glass-border);
+  --c-panel-shadow: var(--s-glass-edge), var(--p-shadow-md);
+  --c-grain: var(--p-grain);
+  --c-grain-opacity: var(--p-grain-opacity);
+  --c-panel-header-h: var(--p-size-header);
+  --c-panel-gap: var(--p-space-6);
+  --c-splitter-hover: var(--s-border-strong);
+
+  /* Pestañas */
+  --c-tab-h: var(--p-size-control);
+  --c-tab-radius: var(--p-radius-8);
+  --c-tab-text: var(--s-text-secondary);
+  --c-tab-text-active: var(--s-text-primary);
+  --c-tab-bg-active: var(--s-fill-selected);
+
+  /* Filas de lista (Linear) */
+  --c-row-h: var(--p-size-row);
+  --c-row-h-lg: var(--p-size-row-lg);
+  --c-row-radius: var(--p-radius-8);
+  --c-row-pad-x: var(--p-space-10);
+  --c-row-bg-hover: var(--s-fill-hover);
+  --c-row-bg-selected: var(--s-fill-selected);
+  --c-group-label: var(--s-text-tertiary);
+
+  /* Botones */
+  --c-button-h: var(--p-size-control);
+  --c-button-h-lg: var(--p-size-control-lg);
+  --c-button-radius: var(--p-radius-8);
+  --c-button-pad-x: var(--p-space-12);
+  --c-button-bg: var(--s-fill-active);
+  --c-button-bg-hover: var(--s-fill-selected-strong);
+  --c-button-border: var(--s-border-default);
+  --c-button-text: var(--s-text-primary);
+  --c-button-primary-bg: var(--s-accent);
+  --c-button-primary-bg-hover: var(--s-accent-hover);
+  --c-button-primary-text: var(--s-text-on-accent);
+
+  /* Inputs y búsqueda */
+  --c-input-h: var(--p-size-control);
+  --c-input-radius: var(--p-radius-8);
+  --c-input-bg: var(--s-fill-hover);
+  --c-input-border: var(--s-border-default);
+  --c-input-placeholder: var(--s-text-tertiary);
+
+  /* Teclas */
+  --c-kbd-h: 20px;
+  --c-kbd-radius: var(--p-radius-6);
+  --c-kbd-border: var(--s-border-strong);
+  --c-kbd-text: var(--s-text-secondary);
+
+  /* Badges de estado */
+  --c-badge-h: 20px;
+  --c-badge-radius: var(--p-radius-6);
+
+  /* Menús, popovers y paleta de comandos (Raycast) */
+  --c-overlay-bg: var(--s-glass-overlay);
+  --c-overlay-radius: var(--p-radius-16);
+  --c-overlay-border: var(--s-glass-border);
+  --c-overlay-shadow: var(--s-glass-edge), var(--p-shadow-lg);
+  --c-overlay-blur: var(--s-glass-blur-overlay);
+  --c-overlay-footer-radius: var(--p-radius-full);
+  --c-palette-w: 680px;
+  --c-palette-input-h: 56px;
+
+  /* Terminal y bloques de comando (Warp) */
+  --c-terminal-bg: var(--s-glass-sunken);
+  --c-terminal-text: var(--s-text-primary);
+  --c-terminal-pad: var(--p-space-12);
+  --c-block-radius: var(--p-radius-10);
+  --c-block-bg: var(--s-fill-hover);
+  --c-block-border: var(--s-border-subtle);
+  --c-block-rail-w: 2px;          /* barra lateral de color por estado */
+
+  /* Timeline de actividad */
+  --c-timeline-line: var(--s-border-default);
+  --c-timeline-dot: 8px;
+}
+
+/* =====================================================================
+   Alias shadcn/ui (consumen semánticos)
+   ===================================================================== */
+:root {
+  --background: var(--s-bg-app);
+  --foreground: var(--s-text-primary);
+  --card: var(--s-surface-base);
+  --card-foreground: var(--s-text-primary);
+  --popover: var(--s-surface-overlay);
+  --popover-foreground: var(--s-text-primary);
+  --primary: var(--s-accent);
+  --primary-foreground: var(--s-text-on-accent);
+  --secondary: var(--s-fill-active);
+  --secondary-foreground: var(--s-text-primary);
+  --muted: var(--s-surface-raised);
+  --muted-foreground: var(--s-text-secondary);
+  --accent: var(--s-fill-selected);
+  --accent-foreground: var(--s-text-primary);
+  --destructive: var(--s-state-failed);
+  --border: var(--s-border-default);
+  --input: var(--s-border-default);
+  --ring: var(--s-accent);
+  --radius: var(--p-radius-12);
+}
