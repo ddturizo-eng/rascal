@@ -5,7 +5,7 @@ use std::sync::Mutex;
 use rascal_core::pty::{PtyId, PtyManager};
 use rascal_core::shell::Shell;
 use serde::{Deserialize, Serialize};
-use tauri::ipc::{Channel, InvokeResponseBody, Response};
+use tauri::ipc::{Channel, InvokeBody, InvokeResponseBody, Request, Response};
 use tauri::{AppHandle, Manager, RunEvent, State};
 
 #[derive(Clone, Serialize)]
@@ -184,6 +184,40 @@ fn save_scrollback(app: &AppHandle) {
     }
 }
 
+/// Fondo de pantalla elegido por el usuario, guardado en la carpeta de datos.
+fn wallpaper_path(app: &AppHandle) -> Result<PathBuf, String> {
+    Ok(data_dir(app)?.join("wallpaper"))
+}
+
+/// Guarda la imagen de fondo. El cuerpo de la petición son los bytes crudos.
+#[tauri::command]
+fn wallpaper_set(app: AppHandle, request: Request<'_>) -> Result<(), String> {
+    let InvokeBody::Raw(bytes) = request.body() else { return Err("se esperaban bytes".into()) };
+    const MAX: usize = 25 * 1024 * 1024;
+    if bytes.is_empty() || bytes.len() > MAX {
+        return Err("la imagen debe pesar entre 1 byte y 25 MB".into());
+    }
+    let path = wallpaper_path(&app)?;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(path, bytes).map_err(|e| e.to_string())
+}
+
+/// Devuelve la imagen de fondo, o cero bytes si no hay.
+#[tauri::command]
+fn wallpaper_get(app: AppHandle) -> Result<Response, String> {
+    Ok(Response::new(std::fs::read(wallpaper_path(&app)?).unwrap_or_default()))
+}
+
+#[tauri::command]
+fn wallpaper_clear(app: AppHandle) -> Result<(), String> {
+    match std::fs::remove_file(wallpaper_path(&app)?) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+        _ => Ok(()),
+    }
+}
+
 /// Aplica el efecto de vidrio de Windows 11 a la ventana principal.
 /// Devuelve "mica", "acrylic" o "none" para que la UI elija su fondo.
 #[tauri::command]
@@ -217,6 +251,9 @@ pub fn run() {
             pty_resize,
             pty_close,
             projects_list,
+            wallpaper_set,
+            wallpaper_get,
+            wallpaper_clear,
             window_vibrancy
         ])
         .build(tauri::generate_context!())

@@ -4,6 +4,16 @@
 
 /* Fuentes empaquetadas en la app final; en el spike se usa la del sistema si falta Inter. */
 
+/* Densidad compacta: sobrescribe tokens de componente de tokens.css sin tocar los aprobados.
+   Más contenido visible sin bajar el tamaño de texto. */
+:root {
+  --c-titlebar-h: 36px;
+  --c-panel-header-h: 30px;
+  --c-panel-gap: 4px;
+  --c-row-h: 26px;
+  --panel-alpha: 0.6;
+}
+
 * { box-sizing: border-box; }
 html, body, #root { height: 100%; margin: 0; }
 
@@ -18,6 +28,24 @@ body {
   user-select: none;
 }
 html[data-vibrancy="on"] body { background: transparent; }
+
+/* ---------- Fondo de la ventana ---------- */
+body::before { content: ""; position: fixed; inset: 0; z-index: -1; pointer-events: none; }
+html[data-bg="gradient"] body::before {
+  background:
+    radial-gradient(1100px 760px at 8% -8%, rgba(236, 222, 196, 0.30), transparent 62%),
+    radial-gradient(1000px 700px at 100% 105%, rgba(86, 140, 255, 0.24), transparent 64%),
+    radial-gradient(800px 560px at 62% 38%, rgba(176, 128, 255, 0.12), transparent 70%),
+    linear-gradient(160deg, #1c1c20 0%, #0e0e10 60%, #070708 100%);
+}
+/* Velo oscuro sobre la imagen para que el texto de la barra se lea. */
+html[data-bg="image"] body::before {
+  background:
+    linear-gradient(rgba(0, 0, 0, 0.28), rgba(0, 0, 0, 0.42)),
+    var(--wallpaper-image) center / cover no-repeat,
+    #0c0c0d;
+}
+html[data-blur="off"] { --c-panel-blur: none; }
 
 .app { display: flex; flex-direction: column; height: 100%; }
 
@@ -36,7 +64,7 @@ html[data-vibrancy="on"] body { background: transparent; }
 .titlebar .status { font: var(--s-type-meta); color: var(--s-text-tertiary); }
 
 /* ---------- Dockview con tokens ---------- */
-.dock { flex: 1; min-height: 0; padding: 0 var(--c-panel-gap) var(--c-panel-gap); }
+.dock { flex: 1; min-width: 0; min-height: 0; padding: 0 var(--c-panel-gap) var(--c-panel-gap); }
 .dockview-theme-rascal {
   --dv-background-color: transparent;
   --dv-group-view-background-color: transparent;
@@ -64,10 +92,19 @@ html[data-vibrancy="on"] body { background: transparent; }
   --dv-border-radius: var(--c-panel-radius);
   --dv-tab-border-radius: var(--c-tab-radius);
   --dv-tab-font-size: var(--p-size-13);
-  --dv-tab-margin: 4px 2px;
+  --dv-tab-margin: 3px 2px;
   --dv-spacing-padding: 0px;
   --dv-scrollbar-background-color: var(--s-border-strong);
   --dv-transition-duration: 160ms;
+}
+/* Con fondo propio (degradado o imagen), el panel deja ver más y su opacidad es ajustable. */
+html[data-bg="gradient"] .dockview-theme-rascal .dv-groupview,
+html[data-bg="image"] .dockview-theme-rascal .dv-groupview {
+  --c-panel-bg: linear-gradient(165deg,
+    rgba(34, 34, 38, calc(var(--panel-alpha) - 0.12)) 0%,
+    rgba(14, 14, 16, var(--panel-alpha)) 45%,
+    rgba(10, 10, 11, min(1, calc(var(--panel-alpha) + 0.06))) 100%);
+  --c-terminal-bg: rgba(6, 6, 7, calc(var(--panel-alpha) * 0.5));
 }
 /* Cada grupo es un panel de vidrio */
 .dockview-theme-rascal .dv-groupview {
@@ -80,21 +117,21 @@ html[data-vibrancy="on"] body { background: transparent; }
   overflow: hidden;
 }
 .dockview-theme-rascal .dv-tabs-and-actions-container { padding: 0 4px; border-bottom: 1px solid var(--s-border-subtle); }
-.dockview-theme-rascal .dv-tab { font: var(--s-type-body-strong); padding: 0 10px; }
+.dockview-theme-rascal .dv-tab { font: var(--s-type-body-strong); padding: 0 8px; }
 .dockview-theme-rascal .dv-tab:focus-visible { outline: none; box-shadow: var(--s-focus-ring); }
 
 /* ---------- Contenido de paneles ---------- */
-.pane { height: 100%; overflow: auto; padding: 8px 6px; }
+.pane { height: 100%; overflow: auto; padding: 6px 4px; }
 .empty { height: 100%; display: grid; place-items: center; text-align: center; color: var(--s-text-tertiary); font: var(--s-type-meta); padding: 24px; }
 .empty b { display: block; color: var(--s-text-secondary); font: var(--s-type-body-strong); margin-bottom: 4px; }
 .row { height: var(--c-row-h); display: flex; align-items: center; gap: 8px; padding: 0 var(--c-row-pad-x); border-radius: var(--c-row-radius); color: var(--s-text-secondary); }
 .row:hover { background: var(--c-row-bg-hover); }
 .row.sel { background: var(--c-row-bg-selected); color: var(--s-text-primary); }
 .row .n { margin-left: auto; font: var(--s-type-meta); color: var(--s-text-tertiary); }
-.label { font: var(--s-type-label); color: var(--c-group-label); padding: 14px var(--c-row-pad-x) 4px; }
+.label { font: var(--s-type-label); color: var(--c-group-label); padding: 12px var(--c-row-pad-x) 4px; }
 
 /* ---------- Terminal ---------- */
-.term-host { height: 100%; background: var(--c-terminal-bg); padding: 6px 4px 4px 10px; }
+.term-host { height: 100%; background: var(--c-terminal-bg); padding: 4px 2px 2px 8px; }
 .term-host .xterm { height: 100%; }
 .term-host .xterm-viewport { background: transparent !important; }
 .term-host .xterm-viewport::-webkit-scrollbar { width: 8px; }
@@ -111,3 +148,20 @@ html[data-vibrancy="on"] body { background: transparent; }
 .menu button { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 6px 10px; border: 0; border-radius: 6px; background: transparent; color: var(--s-text-primary); font: var(--s-type-body-strong); text-align: left; cursor: pointer; }
 .menu button:hover, .menu button:focus-visible { outline: none; background: var(--s-fill-hover); }
 .menu .hint { font: var(--s-type-meta); color: var(--s-text-tertiary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+
+/* ---------- Ajustes de fondo ---------- */
+.menu.settings { min-width: 280px; padding: 10px; gap: 10px; background: var(--c-overlay-bg); -webkit-backdrop-filter: var(--c-overlay-blur); backdrop-filter: var(--c-overlay-blur); border: 1px solid var(--c-overlay-border); box-shadow: var(--c-overlay-shadow); }
+.menu.settings .seg { margin-left: 0; }
+.menu.settings .seg button { flex: 1; display: block; padding: 0 8px; text-align: center; color: var(--c-tab-text); }
+.menu.settings .seg button[aria-pressed="true"] { color: var(--c-tab-text-active); }
+.field-label { font: var(--s-type-label); color: var(--c-group-label); display: flex; justify-content: space-between; }
+.field { display: flex; flex-direction: column; gap: 6px; }
+.field input[type="range"] { width: 100%; accent-color: var(--s-accent); }
+.row-actions { display: flex; gap: 6px; }
+.check { display: flex; align-items: center; gap: 8px; font: var(--s-type-body); color: var(--s-text-secondary); cursor: pointer; }
+.check input { accent-color: var(--s-accent); }
+.menu .error { font: var(--s-type-meta); color: var(--s-danger, #ff6f66); }
+.menu .row-actions .tb-btn { flex-direction: row; align-items: center; padding: 0 10px; background: var(--s-fill-hover); color: var(--s-text-secondary); }
+.menu .row-actions .tb-btn:hover { background: var(--c-tab-bg-active); color: var(--s-text-primary); }
+/* El estado de vibrancy solo importa con Mica; con fondo propio se oculta. */
+html:not([data-bg="mica"]) .titlebar .status { display: none; }

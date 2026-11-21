@@ -12,6 +12,7 @@ import { Plus, RotateCcw } from "lucide-react";
 import { TerminalPanel } from "./terminal/TerminalPanel";
 import { destroySession, pruneSessions, type TermParams } from "./terminal/registry";
 import { listProjects, type Project } from "./projects";
+import { AppearanceMenu } from "./appearance";
 
 type Activity = "build" | "review" | "design";
 const ACTIVITIES: { id: Activity; label: string }[] = [
@@ -24,7 +25,7 @@ const theme: DockviewTheme = {
   ...themeAbyssSpaced,
   name: "rascal",
   className: `${themeAbyssSpaced.className} dockview-theme-rascal`,
-  gap: 6,
+  gap: 4,
 };
 
 const layoutKey = (a: Activity) => `rascal.layout.v1.${a}`;
@@ -282,6 +283,7 @@ export function App() {
         </div>
         <span className="spacer" />
         <NewTerminalMenu onPick={newTerminal} />
+        <AppearanceMenu />
         <button className="tb-btn icon" title="Restablecer el layout de esta actividad" onClick={resetLayout}>
           <RotateCcw size={14} />
         </button>

@@ -62,3 +62,16 @@ Las pruebas de la app se hicieron con WebView2 en modo depuración (`WEBVIEW2_AD
 
 - Spike 3: procesos de servicios con Job Objects (que mueran con la app).
 - Spike 7: medición formal de RAM contra Electron, en build release; incluir arranque de `pwsh` con y sin perfil.
+
+## Ajuste visual (después del spike)
+
+Pedido del usuario: aprovechar mejor el espacio y tener un fondo de pantalla, como Deska.
+
+| Cambio | Detalle |
+| --- | --- |
+| Densidad | En `ui/src/styles/app.css` se sobrescriben tokens de componente sin tocar los aprobados: barra de título 36 px, cabecera de panel 30 px, separación entre paneles 4 px, filas de 26 px y menos padding. Terminal a 13 px con interlineado 1,2 (más líneas sin bajar el tamaño de letra) |
+| Fondo | Menú **Fondo y paneles** en la barra: Degradado (por defecto), Imagen o Mica. La imagen se guarda en `%APPDATA%\dev.rascal.app\wallpaper` (`wallpaper_set`, `wallpaper_get`, `wallpaper_clear`, máximo 25 MB) con un velo oscuro para que se lea el texto |
+| Paneles | Opacidad ajustable (30–95 %, 60 % por defecto) y desenfoque que se puede apagar |
+| Desborde | El layout no se sale por la derecha (`.dock` con `min-width: 0`). Comprobado con CDP: los grupos terminan en 1436 px de 1440 |
+
+Pendiente: medir en el spike 7 el costo de `backdrop-filter` al redimensionar con imagen de fondo. Si va lento, el desenfoque se apaga desde el mismo menú.

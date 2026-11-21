@@ -52,8 +52,8 @@ function createTerminal(): Terminal {
     cursorBlink: true,
     cursorStyle: "bar",
     fontFamily: '"JetBrains Mono", "Cascadia Code", Consolas, monospace',
-    fontSize: 12.5,
-    lineHeight: 1.35,
+    fontSize: 13,
+    lineHeight: 1.2,
     scrollback: 10000,
     theme: {
       background: "#00000000",
