@@ -60,7 +60,7 @@ Las pruebas de la app se hicieron con WebView2 en modo depuración (`WEBVIEW2_AD
 
 ## Pendiente para próximos spikes
 
-- Spike 3: procesos de servicios con Job Objects (que mueran con la app).
+- Spike 3: procesos de servicios con Job Objects (que mueran con la app). Hecho: ver [SPIKE-03.md](SPIKE-03.md).
 - Spike 7: medición formal de RAM contra Electron, en build release; incluir arranque de `pwsh` con y sin perfil.
 
 ## Ajuste visual (después del spike)

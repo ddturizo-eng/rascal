@@ -6,6 +6,17 @@ export interface Project {
   name: string;
   root: string;
   shell?: string | null;
+  services: ServiceConfig[];
+}
+
+/** Servicio configurado en projects.json. El comando no sale de la UI: Rust lo lee del archivo. */
+export interface ServiceConfig {
+  name: string;
+  program: string;
+  args: string[];
+  cwd?: string | null;
+  port?: number | null;
+  timeoutSecs?: number | null;
 }
 
 let cache: Promise<Project[]> | null = null;

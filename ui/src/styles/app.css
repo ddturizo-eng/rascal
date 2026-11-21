@@ -165,3 +165,26 @@ html[data-bg="image"] .dockview-theme-rascal .dv-groupview {
 .menu .row-actions .tb-btn:hover { background: var(--c-tab-bg-active); color: var(--s-text-primary); }
 /* El estado de vibrancy solo importa con Mica; con fondo propio se oculta. */
 html:not([data-bg="mica"]) .titlebar .status { display: none; }
+
+/* ---------- Servicios ---------- */
+.row.link { cursor: pointer; }
+.services { height: 100%; display: grid; grid-template-columns: minmax(220px, 300px) 1fr; min-height: 0; }
+.svc-list { overflow: auto; padding: 2px 4px 6px; border-right: 1px solid var(--s-border-subtle); }
+.svc-list .label { padding-top: 8px; }
+.row.svc { cursor: pointer; gap: 8px; }
+.svc-name { flex: none; color: var(--s-text-primary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 55%; }
+.svc-state { margin-left: auto; font: var(--s-type-meta); color: var(--s-text-tertiary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.svc-btn { flex: none; width: 22px; height: 22px; display: grid; place-items: center; border: 0; border-radius: 6px; background: var(--s-fill-hover); color: var(--s-text-secondary); cursor: pointer; }
+.svc-btn:hover:not(:disabled) { background: var(--c-tab-bg-active); color: var(--s-text-primary); }
+.svc-btn:disabled { opacity: 0.4; cursor: default; }
+.svc-btn:focus-visible { outline: none; box-shadow: var(--s-focus-ring); }
+.dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--s-text-tertiary); }
+.dot.ok { background: #52cf8e; box-shadow: 0 0 6px rgba(82, 207, 142, 0.6); }
+.dot.busy { background: #f7bd55; }
+.dot.bad { background: #ff6f66; }
+.svc-log { overflow: auto; padding: 6px 10px; background: var(--c-terminal-bg); font: var(--s-type-code); user-select: text; min-width: 0; }
+.log-line { display: flex; gap: 10px; white-space: pre-wrap; word-break: break-word; }
+.log-line .ts { flex: none; color: var(--s-text-tertiary); }
+.log-line.stderr .txt { color: #ff8f87; }
+.log-line.system .txt { color: var(--s-text-tertiary); font-style: italic; }
+.svc-empty { padding: 12px; color: var(--s-text-tertiary); font: var(--s-type-meta); }

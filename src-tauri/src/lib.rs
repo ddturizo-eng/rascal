@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 use tauri::ipc::{Channel, InvokeBody, InvokeResponseBody, Request, Response};
 use tauri::{AppHandle, Manager, RunEvent, State};
 
+mod services;
+
 #[derive(Clone, Serialize)]
 struct ExitEvent {
     code: Option<u32>,
@@ -26,12 +28,15 @@ struct Opened {
 /// Proyecto con su carpeta y su shell. Por ahora se leen de `projects.json`
 /// en la carpeta de datos de la app.
 #[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Project {
     id: String,
     name: String,
     root: String,
     #[serde(default)]
     shell: Option<String>,
+    #[serde(default)]
+    services: Vec<services::ServiceConfig>,
 }
 
 /// Último scrollback serializado por xterm para cada panel. Se escribe en disco al
@@ -152,11 +157,15 @@ fn pty_close(app: AppHandle, pty: State<'_, PtyManager>, store: State<'_, Scroll
 /// Lista de proyectos. Si no existe el archivo, se crea con este repositorio.
 #[tauri::command]
 fn projects_list(app: AppHandle) -> Result<Vec<Project>, String> {
-    let path = data_dir(&app)?.join("projects.json");
+    load_projects(&app)
+}
+
+fn load_projects(app: &AppHandle) -> Result<Vec<Project>, String> {
+    let path = data_dir(app)?.join("projects.json");
     if let Ok(raw) = std::fs::read_to_string(&path) {
         return serde_json::from_str(&raw).map_err(|e| format!("{}: {e}", path.display()));
     }
-    let seed = vec![Project { id: "rascal".into(), name: "Rascal".into(), root: repo_root(), shell: None }];
+    let seed = vec![Project { id: "rascal".into(), name: "Rascal".into(), root: repo_root(), shell: None, services: vec![] }];
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
@@ -242,6 +251,7 @@ pub fn run() {
     let app = tauri::Builder::default()
         .manage(PtyManager::new())
         .manage(Scrollback::default())
+        .manage(rascal_core::process::Supervisor::new())
         .invoke_handler(tauri::generate_handler![
             pty_open,
             pty_attach,
@@ -254,6 +264,11 @@ pub fn run() {
             wallpaper_set,
             wallpaper_get,
             wallpaper_clear,
+            services::services_subscribe,
+            services::services_list,
+            services::service_start,
+            services::service_stop,
+            services::service_logs,
             window_vibrancy
         ])
         .build(tauri::generate_context!())
@@ -264,6 +279,8 @@ pub fn run() {
             // Primero se guarda el scrollback; después ningún shell queda vivo.
             save_scrollback(handle);
             handle.state::<PtyManager>().kill_all();
+            // Los servicios mueren con sus Job Objects; aquí se detienen de forma ordenada.
+            handle.state::<rascal_core::process::Supervisor>().stop_all();
         }
     });
 }

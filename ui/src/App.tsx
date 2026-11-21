@@ -13,6 +13,7 @@ import { TerminalPanel } from "./terminal/TerminalPanel";
 import { destroySession, pruneSessions, type TermParams } from "./terminal/registry";
 import { listProjects, type Project } from "./projects";
 import { AppearanceMenu } from "./appearance";
+import { ServicesPanel } from "./services/ServicesPanel";
 
 type Activity = "build" | "review" | "design";
 const ACTIVITIES: { id: Activity; label: string }[] = [
@@ -41,18 +42,22 @@ function Placeholder({ title, hint }: { title: string; hint: string }) {
   );
 }
 
+/** La navegación abre o enfoca paneles; se fija desde App cuando dockview está listo. */
+let openPanel: (id: string) => void = () => {};
+
 function NavPanel() {
   return (
     <div className="pane">
       <div className="row">Inbox<span className="n">0</span></div>
       <div className="row sel">Tareas<span className="n">—</span></div>
       <div className="row">Agentes</div>
-      <div className="row">Servicios</div>
+      <div className="row link" onClick={() => openPanel("services")}>Servicios</div>
       <div className="row">Archivos</div>
       <div className="row">Referencias</div>
       <div className="label">Spikes</div>
       <div className="row">1 · Shell, paneles y terminal</div>
       <div className="row">2 · Terminal por proyecto</div>
+      <div className="row">3 · Servicios con Job Objects</div>
     </div>
   );
 }
@@ -60,6 +65,7 @@ function NavPanel() {
 const components: Record<string, React.FunctionComponent<IDockviewPanelProps>> = {
   nav: NavPanel,
   terminal: TerminalPanel,
+  services: ServicesPanel,
   session: () => <Placeholder title="Sesión de agente" hint="Llega en el spike 4 (Codex App Server)." />,
   detail: () => <Placeholder title="Detalle de tarea" hint="Propiedades, checks y criterios." />,
   diff: () => <Placeholder title="Diff" hint="Revisión de cambios del worktree." />,
@@ -75,6 +81,7 @@ function buildDefault(api: DockviewApi, activity: Activity) {
     api.addPanel({ id: "detail", component: "detail", title: "Detalle", position: { referencePanel: "session", direction: "right" }, initialWidth: 288 });
     api.addPanel({ id: "term-1", component: "terminal", title: "Terminal 1", position: { direction: "below" }, initialHeight: 260 });
     api.addPanel({ id: "term-2", component: "terminal", title: "Terminal 2", position: { referencePanel: "term-1", direction: "within" } });
+    api.addPanel({ id: "services", component: "services", title: "Servicios", position: { referencePanel: "term-1", direction: "within" } });
     api.getPanel("term-1")?.api.setActive();
   } else if (activity === "review") {
     api.addPanel({ id: "diff", component: "diff", title: "Diff" });
@@ -218,6 +225,19 @@ export function App() {
   const onReady = useCallback(
     (event: DockviewReadyEvent) => {
       apiRef.current = event.api;
+      openPanel = (id) => {
+        const api = apiRef.current;
+        if (!api) return;
+        const existing = api.getPanel(id);
+        if (existing) return existing.api.setActive();
+        const sibling = api.panels.find((p) => p.api.component === "terminal");
+        api.addPanel({
+          id,
+          component: id,
+          title: id === "services" ? "Servicios" : id,
+          position: sibling ? { referencePanel: sibling.id, direction: "within" } : { direction: "below" },
+        });
+      };
       load(event.api, activityRef.current);
       event.api.onDidLayoutChange(save);
       event.api.onDidRemovePanel((panel) => {

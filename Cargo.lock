@@ -2635,6 +2635,8 @@ name = "rascal-core"
 version = "0.1.0"
 dependencies = [
  "portable-pty",
+ "serde",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
