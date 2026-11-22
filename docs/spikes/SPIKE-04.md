@@ -42,6 +42,38 @@ Codex CLI 0.171.0, cuenta ChatGPT (plan Plus), sandbox MXC y `model_reasoning_ef
 | **reconcile**: con el comando aprobado vivo, otra lectura del registro (como tras reiniciar) encontró los 2 escapados anotados y los terminó; 0 vivos, cierre confirmado y registro borrado | ✅ |
 | Caída simulada (`exit` sin cerrar) con el comando aprobado vivo, antes y después de `interrupt` | ✅ murieron en ≤ 1 s |
 
+## Panel de agente en la app
+
+`src-tauri/src/agent.rs` y `ui/src/agent/` llevan el cliente a la app: una sesión de Codex por proyecto, en el panel **Sesión** (actividad Build, o *Agentes* en la navegación).
+
+| Pieza | Implementación |
+| --- | --- |
+| Sesión | `agent_start` reconcilia el registro del proyecto, lanza el App Server en la carpeta del proyecto, comprueba la cuenta `chatgpt` y el sandbox, y abre un hilo. El registro va en `<datos de la app>/agents/<proyecto>.json` |
+| Vista | Un hilo traduce los mensajes del servidor a `SessionView`: mensajes, comandos con su salida, cambios de archivos, avisos, solicitudes de aprobación y uso de la ventana de 5 h. La vista vive en Rust; al recargar la ventana, la UI la pide entera (`agent_list`) y sigue con los eventos (`rev` descarta los repetidos) |
+| Aprobaciones | Tarjeta con el motivo, el comando y la carpeta. Solo muestra los botones que el servidor ofrece (`accept`, `decline`, `cancel`). Un comando que pide permiso correrá fuera del sandbox: la tarjeta lo avisa y explica que Rascal lo rastrea aparte |
+| Cancelar | `agent_cancel` pide `turn/interrupt`, cierra el servidor y confirma la detención. Solo si se confirma abre una sesión nueva; los comandos en curso quedan como *detenido* (o *detención sin confirmar*) |
+| Bloqueo | Si la detención no se confirma, el registro queda y el proyecto pasa a **Bloqueada**: `agent_start` vuelve a reconciliar antes de abrir otra sesión. Al arrancar, Rascal reconcilia todos los registros que dejó la ejecución anterior |
+| Cierre de la app | `RunEvent::Exit` cierra cada sesión confirmando |
+
+Prueba en la app (WebView2 con CDP, proyecto descartable en `%USERPROFILE%\.rascal-lab\ui-lab`):
+
+| Verificación | Estado |
+| --- | --- |
+| Abrir sesión: cuenta ChatGPT, sandbox listo, estado *Lista* | ✅ |
+| Turno: Codex editó `hello.txt`; mensajes y comandos con código de salida en el panel | ✅ |
+| Aprobación fuera del sandbox: tarjeta con aviso, *Permitir una vez*, `long.cjs` arrancó; el registro en disco anotó los 4 procesos fuera del Job | ✅ |
+| Cancelar con el comando aprobado vivo: los dos `node` murieron, comando *detenido*, sesión nueva abierta | ✅ |
+| Recompilar y reiniciar la app con una sesión abierta: al arrancar no quedó ningún registro pendiente | ✅ |
+| Recargar la ventana: la conversación y el estado se recuperan | ✅ |
+| Cerrar la sesión con el botón: estado *Cerrada*, registro borrado | ✅ |
+
+Limitaciones del panel:
+
+- Cancelar abre un hilo nuevo: Codex no conserva el contexto. El hilo es efímero; probar `thread/resume` con hilos persistentes queda pendiente.
+- Codex trabaja en la carpeta del proyecto, no en un worktree aislado. Los worktrees por intento llegan con la capa de intentos.
+- La conversación se pierde al cerrar Rascal (solo vive en memoria).
+- Las solicitudes del servidor que Rascal no conoce (por ejemplo, `item/permissions/requestApproval`) se responden con `cancel` y se avisan en el panel.
+
 ## Hallazgos
 
 1. **Un comando con permisos ampliados aprobado escapa del Job.** La cadena aparente es `codex.exe → pwsh.exe → node.exe → node.exe`. Ni `pwsh` ni sus hijos pertenecen al Job y sobreviven a `TerminateJobObject`: sin el rastreo seguían vivos 30 s después del cierre. Pasó igual dentro y fuera del paquete MSIX (proceso lanzado por WMI). No es el alias de `WindowsApps`: lanzado por Rascal, ese `pwsh` sí queda en el Job (test en `job.rs`). Es probable que lo cree `codex-windows-sandbox-service.exe` asignando `codex.exe` como padre, pero no se confirmó. **Esto contradice lo que S2 registró** para el comando aprobado. S2 lanzaba el servidor desde Node y asignaba el Job después; quizá el mecanismo cambió o la prueba de S2 midió otra cosa.
@@ -60,7 +92,6 @@ Codex CLI 0.171.0, cuenta ChatGPT (plan Plus), sandbox MXC y `model_reasoning_ef
 - `reconcile` termina también el servidor y todo su árbol si siguen vivos. Tras un reinicio real el servidor ya murió con el Job, así que solo quedan los escapados.
 - Falta quién llama a `reconcile` al arrancar Rascal y el bloqueo del worktree: los dará la capa de intentos.
 - Solo se probaron aprobaciones de comandos. Faltan `item/fileChange/requestApproval` y la solicitud de ampliar permisos (`item/permissions/requestApproval`).
-- Sin integración en la UI ni en Tauri: el spike llega hasta el núcleo y el ejemplo.
 - En Unix, `shutdown` solo termina el servidor.
 
 ## Decisión propuesta
@@ -71,5 +102,5 @@ Codex CLI 0.171.0, cuenta ChatGPT (plan Plus), sandbox MXC y `model_reasoning_ef
 ## Pendiente
 
 - Confirmar quién crea el proceso aprobado (ETW o Process Monitor) y si una opción de Codex lo mantiene en el Job.
-- Panel de agente en la UI: eventos del turno, solicitudes con las decisiones ofrecidas y cancelación con confirmación.
-- Llamar a `ledger::reconcile` al arrancar y bloquear el worktree mientras el registro exista.
+- Conservar el contexto al cancelar (`thread/resume` con hilos no efímeros) y guardar la conversación.
+- Llevar el bloqueo del registro a los worktrees cuando exista la capa de intentos.
