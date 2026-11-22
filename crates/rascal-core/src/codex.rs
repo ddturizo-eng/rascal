@@ -418,6 +418,12 @@ impl AppServer {
 
     /// Hilo efímero con escritura solo en `cwd` y aprobaciones a pedido, resueltas por el usuario.
     pub fn thread_start(&self, cwd: &Path) -> Result<String, String> {
+        self.thread_start_with(cwd, true)
+    }
+
+    /// Como [`thread_start`](Self::thread_start). Con `ephemeral: false`, Codex guarda el hilo
+    /// y otro App Server puede reanudarlo con [`thread_resume`](Self::thread_resume).
+    pub fn thread_start_with(&self, cwd: &Path, ephemeral: bool) -> Result<String, String> {
         let r = self.request(
             "thread/start",
             json!({
@@ -425,10 +431,26 @@ impl AppServer {
                 "approvalPolicy": "on-request",
                 "approvalsReviewer": "user",
                 "sandbox": "workspace-write",
-                "ephemeral": true,
+                "ephemeral": ephemeral,
             }),
         )?;
         r.pointer("/thread/id").and_then(Value::as_str).map(str::to_string).ok_or_else(|| format!("thread/start sin id: {r}"))
+    }
+
+    /// Reanuda un hilo guardado con la misma política que `thread_start`. Devuelve su id.
+    pub fn thread_resume(&self, thread_id: &str, cwd: &Path) -> Result<String, String> {
+        let r = self.request(
+            "thread/resume",
+            json!({
+                "threadId": thread_id,
+                "cwd": cwd,
+                "approvalPolicy": "on-request",
+                "approvalsReviewer": "user",
+                "sandbox": "workspace-write",
+                "excludeTurns": true,
+            }),
+        )?;
+        r.pointer("/thread/id").and_then(Value::as_str).map(str::to_string).ok_or_else(|| format!("thread/resume sin id: {r}"))
     }
 
     pub fn turn_start(&self, thread_id: &str, cwd: &Path, text: &str) -> Result<String, String> {

@@ -82,6 +82,8 @@ pub struct SessionView {
     pub approvals: Vec<ApprovalView>,
     /// Uso de la ventana de 5 h de la suscripción, si Codex lo informó.
     pub usage_percent: Option<f64>,
+    /// Hay una conversación cerrada que se puede reanudar.
+    pub can_resume: bool,
 }
 
 #[derive(Clone, Serialize)]
@@ -98,6 +100,8 @@ struct Session {
     view: SessionView,
     server: Option<Arc<AppServer>>,
     thread: Option<String>,
+    /// Hilo de la última sesión cerrada. Codex lo guarda en disco: cancelar lo reanuda.
+    last_thread: Option<String>,
     pending: HashMap<String, ApprovalRequest>,
 }
 
@@ -168,7 +172,8 @@ impl Agents {
         }
         let result = server.shutdown(SHUTDOWN_GRACE);
         self.update(project, |s| {
-            s.thread = None;
+            s.last_thread = s.thread.take().or(s.last_thread.take());
+            s.view.can_resume = s.last_thread.is_some();
             s.pending.clear();
             s.view.approvals.clear();
             // El servidor ya no dirá cómo terminaron: lo que seguía en curso quedó detenido.
@@ -186,9 +191,10 @@ impl Agents {
 impl Session {
     fn new(project: &str) -> Self {
         Session {
-            view: SessionView { project: project.into(), rev: 0, state: AgentState::Closed, items: Vec::new(), approvals: Vec::new(), usage_percent: None },
+            view: SessionView { project: project.into(), rev: 0, state: AgentState::Closed, items: Vec::new(), approvals: Vec::new(), usage_percent: None, can_resume: false },
             server: None,
             thread: None,
+            last_thread: None,
             pending: HashMap::new(),
         }
     }
@@ -440,7 +446,23 @@ pub fn agent_list(agents: State<'_, Agents>) -> Vec<SessionView> {
 
 /// Abre la sesión de Codex del proyecto. Tarda unos segundos: corre fuera del hilo principal.
 #[tauri::command(async)]
-pub fn agent_start(app: AppHandle, agents: State<'_, Agents>, project: String) -> Result<(), String> {
+/// Abre la sesión. Con `resume`, sigue la última conversación cerrada; si no, empieza otra.
+pub fn agent_start(app: AppHandle, agents: State<'_, Agents>, project: String, resume: bool) -> Result<(), String> {
+    let thread = if resume { agents.sessions.lock().unwrap().get(&project).and_then(|s| s.last_thread.clone()) } else { None };
+    if !resume {
+        agents.update(&project, |s| {
+            s.last_thread = None;
+            s.view.can_resume = false;
+            s.view.items.clear();
+        });
+    }
+    open_session(&app, &agents, &project, thread)
+}
+
+/// Abre el App Server del proyecto. Con `resume`, reanuda ese hilo en lugar de crear uno;
+/// si no se puede, abre uno nuevo y lo avisa.
+fn open_session(app: &AppHandle, agents: &Agents, project: &str, resume: Option<String>) -> Result<(), String> {
+    let project = project.to_string();
     {
         let mut sessions = agents.sessions.lock().unwrap();
         let s = sessions.entry(project.clone()).or_insert_with(|| Session::new(&project));
@@ -448,11 +470,11 @@ pub fn agent_start(app: AppHandle, agents: State<'_, Agents>, project: String) -
             return Err("la sesión ya está activa".into());
         }
     }
-    let projects = crate::load_projects(&app)?;
+    let projects = crate::load_projects(app)?;
     let root = PathBuf::from(&projects.iter().find(|p| p.id == project).ok_or_else(|| format!("proyecto {project} no existe"))?.root);
     agents.update(&project, |s| s.view.state = AgentState::Starting);
 
-    if let Err(reason) = reconcile(&app, &project) {
+    if let Err(reason) = reconcile(app, &project) {
         agents.update(&project, |s| s.view.state = AgentState::Blocked { reason: reason.clone() });
         return Err(reason);
     }
@@ -461,11 +483,12 @@ pub fn agent_start(app: AppHandle, agents: State<'_, Agents>, project: String) -
         Err(error)
     };
     let mut spec = AppServerSpec::new(&root);
-    spec.ledger = Some(ledger_path(&app, &project)?);
+    spec.ledger = Some(ledger_path(app, &project)?);
     let server = match AppServer::spawn(&spec) {
         Ok(s) => Arc::new(s),
         Err(e) => return fail(format!("no se pudo iniciar Codex: {e}")),
     };
+    let mut resumed = None;
     let ready = (|| -> Result<String, String> {
         server.initialize("rascal")?;
         match server.account_type()?.as_deref() {
@@ -478,7 +501,20 @@ pub fn agent_start(app: AppHandle, agents: State<'_, Agents>, project: String) -
                 return Err(format!("el sandbox de Windows no está listo: {ready}"));
             }
         }
-        server.thread_start(&root)
+        if let Some(id) = &resume {
+            match server.thread_resume(id, &root) {
+                Ok(t) => {
+                    resumed = Some(true);
+                    return Ok(t);
+                }
+                Err(e) => {
+                    resumed = Some(false);
+                    eprintln!("thread/resume {id}: {e}");
+                }
+            }
+        }
+        // Hilo guardado (no efímero) para poder reanudarlo tras cancelar.
+        server.thread_start_with(&root, false)
     })();
     let thread = match ready {
         Ok(t) => t,
@@ -491,7 +527,12 @@ pub fn agent_start(app: AppHandle, agents: State<'_, Agents>, project: String) -
         s.server = Some(server.clone());
         s.thread = Some(thread);
         s.view.state = AgentState::Idle;
-        s.push(notice(&format!("Sesión de Codex abierta en {}", root.display())));
+        s.view.can_resume = false;
+        s.push(notice(&match resumed {
+            Some(true) => "Codex reanudó la conversación: conserva el contexto.".to_string(),
+            Some(false) => "No se pudo reanudar la conversación: Codex empieza sin el contexto anterior.".to_string(),
+            None => format!("Sesión de Codex abierta en {}", root.display()),
+        }));
     });
     let app2 = app.clone();
     thread::spawn(move || pump(app2, project, server));
@@ -541,7 +582,7 @@ pub fn agent_decide(agents: State<'_, Agents>, project: String, request_id: Stri
 }
 
 /// Cancela el turno: cierra el servidor y confirma que no quede nada (S1/S2, spike 4).
-/// Después abre una sesión nueva para seguir trabajando.
+/// Después abre otro servidor que reanuda el mismo hilo, así Codex conserva el contexto.
 #[tauri::command(async)]
 pub fn agent_cancel(app: AppHandle, agents: State<'_, Agents>, project: String) -> Result<(), String> {
     agents.stop(&project);
@@ -549,9 +590,8 @@ pub fn agent_cancel(app: AppHandle, agents: State<'_, Agents>, project: String) 
     if !confirmed {
         return Err("no se pudo confirmar la detención".into());
     }
-    agent_start(app.clone(), agents, project.clone())?;
-    app.state::<Agents>().update(&project, |s| s.push(notice("Sesión nueva: Codex no conserva el contexto del turno cancelado.")));
-    Ok(())
+    let thread = agents.sessions.lock().unwrap().get(&project).and_then(|s| s.last_thread.clone());
+    open_session(&app, &agents, &project, thread)
 }
 
 #[tauri::command(async)]

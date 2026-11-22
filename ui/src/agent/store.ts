@@ -38,6 +38,7 @@ export interface SessionView {
   items: Item[];
   approvals: Approval[];
   usagePercent: number | null;
+  canResume: boolean;
 }
 
 type AgentEvent =
@@ -48,7 +49,7 @@ interface AgentsState {
   sessions: Record<string, SessionView>;
   /** Último error de una acción, por proyecto. */
   errors: Record<string, string | undefined>;
-  start: (project: string) => Promise<void>;
+  start: (project: string, resume: boolean) => Promise<void>;
   send: (project: string, text: string) => Promise<boolean>;
   decide: (project: string, requestId: string, decision: string) => Promise<void>;
   cancel: (project: string) => Promise<void>;
@@ -95,7 +96,7 @@ export const useAgents = create<AgentsState>((set) => {
   return {
     sessions: {},
     errors: {},
-    start: async (project) => void (await run(project, () => invoke("agent_start", { project }))),
+    start: async (project, resume) => void (await run(project, () => invoke("agent_start", { project, resume }))),
     send: (project, text) => run(project, () => invoke("agent_send", { project, text })),
     decide: async (project, requestId, decision) =>
       void (await run(project, () => invoke("agent_decide", { project, requestId, decision }))),

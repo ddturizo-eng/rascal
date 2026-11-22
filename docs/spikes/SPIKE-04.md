@@ -13,7 +13,7 @@ Controlar `codex app-server` desde el núcleo Rust con un turno, una aprobación
 | Lanzamiento en Job | `job::spawn_contained` (extraído del supervisor del spike 3): crea el proceso suspendido, lo asigna al Job y lo reanuda. `process.rs` ahora lo usa |
 | Cliente | `crates/rascal-core/src/codex.rs`: `AppServer` habla JSON-RPC por stdio, con un mensaje JSON por línea. Asocia respuestas por `id` con timeout de 20 s. Las notificaciones, solicitudes del servidor, stderr y cierre llegan en orden por un canal |
 | Lanzamiento | Usa el `codex.exe` nativo que instala npm (sin `codex.cmd` ni Node intermedios), o `RASCAL_CODEX`. Opciones `-c`: `model_provider="openai"`, `mcp_servers={}` y `windows.sandbox="mxc"`. Quita `OPENAI_API_KEY`, `CODEX_API_KEY` y `OPENAI_BASE_URL` para usar la cuenta de ChatGPT |
-| Protocolo | `initialize` + `initialized`, `account/read`, `windowsSandbox/readiness`, `thread/start` (efímero, `on-request`, revisor `user`, `workspace-write`), `turn/start` (escritura solo en el worktree, sin red) y `turn/interrupt` |
+| Protocolo | `initialize` + `initialized`, `account/read`, `windowsSandbox/readiness`, `thread/start` (`on-request`, revisor `user`, `workspace-write`; efímero o guardado), `thread/resume`, `turn/start` (escritura solo en el worktree, sin red) y `turn/interrupt` |
 | Aprobaciones | `ApprovalRequest` interpreta `item/commandExecution/requestApproval` y `item/fileChange/requestApproval`. `decide` solo envía decisiones que el servidor ofrece en `availableDecisions` |
 | Rastreo fuera del Job | Un hilo revisa el árbol de descendientes del servidor cada 200 ms, usando PID padre y hora de creación. Registra los procesos que no están en el Job. Ver hallazgo 1 |
 | Cierre | `shutdown(grace)` cierra stdin, espera al servidor y termina lo que quede en el Job. Después termina uno a uno los descendientes rastreados fuera del Job. `confirmed` solo es `true` si el Job llegó a 0 procesos y ningún rastreado sigue vivo |
@@ -51,7 +51,8 @@ Codex CLI 0.171.0, cuenta ChatGPT (plan Plus), sandbox MXC y `model_reasoning_ef
 | Sesión | `agent_start` reconcilia el registro del proyecto, lanza el App Server en la carpeta del proyecto, comprueba la cuenta `chatgpt` y el sandbox, y abre un hilo. El registro va en `<datos de la app>/agents/<proyecto>.json` |
 | Vista | Un hilo traduce los mensajes del servidor a `SessionView`: mensajes, comandos con su salida, cambios de archivos, avisos, solicitudes de aprobación y uso de la ventana de 5 h. La vista vive en Rust; al recargar la ventana, la UI la pide entera (`agent_list`) y sigue con los eventos (`rev` descarta los repetidos) |
 | Aprobaciones | Tarjeta con el motivo, el comando y la carpeta. Solo muestra los botones que el servidor ofrece (`accept`, `decline`, `cancel`). Un comando que pide permiso correrá fuera del sandbox: la tarjeta lo avisa y explica que Rascal lo rastrea aparte |
-| Cancelar | `agent_cancel` pide `turn/interrupt`, cierra el servidor y confirma la detención. Solo si se confirma abre una sesión nueva; los comandos en curso quedan como *detenido* (o *detención sin confirmar*) |
+| Cancelar | `agent_cancel` pide `turn/interrupt`, cierra el servidor y confirma la detención. Solo si se confirma, abre otro App Server que reanuda el mismo hilo con `thread/resume`: Codex conserva el contexto. Los comandos en curso quedan como *detenido* (o *detención sin confirmar*) |
+| Conversación | El hilo se crea guardado (`ephemeral: false`). Al cerrar la sesión, el panel ofrece **Reanudar** (mismo hilo) o **Nueva** (hilo nuevo y vista vacía). Si `thread/resume` falla, abre un hilo nuevo y lo avisa |
 | Bloqueo | Si la detención no se confirma, el registro queda y el proyecto pasa a **Bloqueada**: `agent_start` vuelve a reconciliar antes de abrir otra sesión. Al arrancar, Rascal reconcilia todos los registros que dejó la ejecución anterior |
 | Cierre de la app | `RunEvent::Exit` cierra cada sesión confirmando |
 
@@ -62,16 +63,18 @@ Prueba en la app (WebView2 con CDP, proyecto descartable en `%USERPROFILE%\.rasc
 | Abrir sesión: cuenta ChatGPT, sandbox listo, estado *Lista* | ✅ |
 | Turno: Codex editó `hello.txt`; mensajes y comandos con código de salida en el panel | ✅ |
 | Aprobación fuera del sandbox: tarjeta con aviso, *Permitir una vez*, `long.cjs` arrancó; el registro en disco anotó los 4 procesos fuera del Job | ✅ |
-| Cancelar con el comando aprobado vivo: los dos `node` murieron, comando *detenido*, sesión nueva abierta | ✅ |
+| Cancelar con el comando aprobado vivo: los dos `node` murieron, comando *detenido*, conversación reanudada | ✅ |
+| Contexto tras cancelar: Codex aprendió una palabra, se canceló un comando aprobado y, en el hilo reanudado, respondió la palabra (también en el escenario `resume` del ejemplo) | ✅ |
+| Cerrar y elegir **Nueva**: Codex ya no conoce la palabra (`NONE`) | ✅ |
 | Recompilar y reiniciar la app con una sesión abierta: al arrancar no quedó ningún registro pendiente | ✅ |
 | Recargar la ventana: la conversación y el estado se recuperan | ✅ |
 | Cerrar la sesión con el botón: estado *Cerrada*, registro borrado | ✅ |
 
 Limitaciones del panel:
 
-- Cancelar abre un hilo nuevo: Codex no conserva el contexto. El hilo es efímero; probar `thread/resume` con hilos persistentes queda pendiente.
+- Los hilos guardados quedan en `~/.codex/sessions` como cualquier conversación de Codex, así que pueden aparecer en el historial de las otras apps de Codex. Rascal no los archiva ni los borra.
 - Codex trabaja en la carpeta del proyecto, no en un worktree aislado. Los worktrees por intento llegan con la capa de intentos.
-- La conversación se pierde al cerrar Rascal (solo vive en memoria).
+- La vista de la conversación y el id del hilo se pierden al cerrar Rascal (viven en memoria). El hilo sigue en disco; falta guardar el id para reanudarlo tras reiniciar.
 - Las solicitudes del servidor que Rascal no conoce (por ejemplo, `item/permissions/requestApproval`) se responden con `cancel` y se avisan en el panel.
 
 ## Hallazgos
@@ -102,5 +105,5 @@ Limitaciones del panel:
 ## Pendiente
 
 - Confirmar quién crea el proceso aprobado (ETW o Process Monitor) y si una opción de Codex lo mantiene en el Job.
-- Conservar el contexto al cancelar (`thread/resume` con hilos no efímeros) y guardar la conversación.
+- Guardar el id del hilo y la conversación para reanudarlos tras reiniciar Rascal (`thread/turns/list` para recuperar el historial).
 - Llevar el bloqueo del registro a los worktrees cuando exista la capa de intentos.

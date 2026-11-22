@@ -410,6 +410,61 @@ fn cancel_active(approved: bool, reconcile: bool) -> Result<bool, String> {
     ))
 }
 
+/// Un hilo guardado sobrevive a cancelar: Codex aprende una palabra, se cancela un comando
+/// aprobado cerrando el servidor, y un App Server nuevo reanuda el hilo y la recuerda.
+fn resume() -> Result<bool, String> {
+    let lab = Lab::new("resume");
+    let (mut run, _) = Run::open(&lab)?;
+    let thread = run.srv.thread_start_with(&lab.repo, false)?;
+    let word = "albaricoque";
+    let t1 = run.srv.turn_start(&thread, &lab.repo, &format!("Remember this secret word for later: {word}. Reply only with OK. Do not run commands."))?;
+    let s1 = run.until_done(&t1, |r, req| {
+        let d = deny(&r.srv, req);
+        r.srv.decide(req, d).expect("respuesta");
+    })?;
+    let t2 = run.srv.turn_start(&thread, &lab.repo, &escalated("long.cjs"))?;
+    let pids_file = lab.repo.join("pids.txt");
+    let deadline = Instant::now() + TURN_LIMIT;
+    while Instant::now() < deadline && !pids_file.exists() {
+        if let Some(m) = run.next(Duration::from_millis(300)) {
+            if let Some(req) = ApprovalRequest::from_incoming(&m) {
+                let d = if is_cmd(&req, "long.cjs") { Decision::Accept } else { Decision::Cancel };
+                run.srv.decide(&req, d).expect("respuesta");
+            }
+        }
+    }
+    let pids: Vec<u32> = fs::read_to_string(&pids_file).map_err(|_| "no arrancó long.cjs")?.split_whitespace().filter_map(|p| p.parse().ok()).collect();
+    let _ = run.srv.turn_interrupt(&thread, &t2);
+    let s = run.close();
+    std::thread::sleep(Duration::from_millis(300));
+    let alive = pids.iter().filter(|&&p| process_alive(p)).count();
+    say(&format!("  turno 1 {s1}; cancelado con {} procesos; cierre confirmado {}, vivos {alive}", pids.len(), s.confirmed));
+
+    let (mut run, _) = Run::open(&lab)?;
+    let resumed = run.srv.thread_resume(&thread, &lab.repo)?;
+    let t3 = run.srv.turn_start(&resumed, &lab.repo, "What was the secret word I asked you to remember? Reply with the word only. Do not run commands.")?;
+    let mut answer = String::new();
+    let deadline = Instant::now() + TURN_LIMIT;
+    let mut s3 = String::new();
+    while Instant::now() < deadline && s3.is_empty() {
+        let Some(m) = run.next(Duration::from_millis(500)) else { continue };
+        if let Some(req) = ApprovalRequest::from_incoming(&m) {
+            let d = deny(&run.srv, &req);
+            run.srv.decide(&req, d).expect("respuesta");
+        } else if let Incoming::Notification { method, params } = &m {
+            if method == "item/completed" && params.pointer("/item/type").and_then(Value::as_str) == Some("agentMessage") {
+                answer = params.pointer("/item/text").and_then(Value::as_str).unwrap_or("").to_string();
+            }
+            if method == "turn/completed" && params.pointer("/turn/id").and_then(Value::as_str) == Some(t3.as_str()) {
+                s3 = params.pointer("/turn/status").and_then(Value::as_str).unwrap_or("").to_string();
+            }
+        }
+    }
+    let s2 = run.close();
+    let ok = s.confirmed && alive == 0 && resumed == thread && answer.to_lowercase().contains(word) && s2.confirmed;
+    Ok(check("resume", ok, format!("mismo hilo {}, respuesta {answer:?}, turno {s3}", resumed == thread)))
+}
+
 /// Qué procesos hay en el Job y cuáles ve el rastreo fuera, sin turnos.
 fn diag() -> Result<bool, String> {
     let lab = Lab::new("diag");
@@ -443,6 +498,7 @@ fn main() {
             "cancel-approved" => cancel_active(true, false),
             "cancel-sandboxed" => cancel_active(false, false),
             "reconcile" => cancel_active(true, true),
+            "resume" => resume(),
             other => Err(format!("escenario desconocido: {other}")),
         };
         match result {

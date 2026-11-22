@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Play, Power, SendHorizontal, ShieldAlert, Square, TerminalSquare, FilePen } from "lucide-react";
+import { Play, Plus, Power, SendHorizontal, ShieldAlert, Square, TerminalSquare, FilePen } from "lucide-react";
 import { listProjects, type Project } from "../projects";
 import { isOpen, stateLabel, useAgents, type AgentState, type Approval, type Item } from "./store";
 
@@ -139,7 +139,7 @@ export function AgentPanel() {
 
   const onCancel = () => {
     if (!project) return;
-    if (confirm("Cancelar cierra Codex, detiene sus comandos y abre una sesión nueva. Codex no conservará el contexto de esta conversación. ¿Continuar?"))
+    if (confirm("Cancelar detiene a Codex y todos sus comandos, y después reanuda la conversación. ¿Continuar?"))
       void cancel(project);
   };
 
@@ -170,9 +170,17 @@ export function AgentPanel() {
           </button>
         )}
         {canStart ? (
-          <button className="tb-btn" disabled={!project} onClick={() => project && void start(project)}>
-            <Play size={12} /> {state?.state === "blocked" ? "Reintentar" : "Abrir sesión"}
-          </button>
+          <>
+            {session?.canResume && state?.state !== "blocked" && (
+              <button className="tb-btn" title="Empieza una conversación sin el contexto anterior" onClick={() => project && void start(project, false)}>
+                <Plus size={12} /> Nueva
+              </button>
+            )}
+            <button className="tb-btn" disabled={!project} onClick={() => project && void start(project, !!session?.canResume)}>
+              <Play size={12} />{" "}
+              {state?.state === "blocked" ? "Reintentar" : session?.canResume ? "Reanudar" : "Abrir sesión"}
+            </button>
+          </>
         ) : (
           <button className="tb-btn icon" title="Cerrar la sesión" disabled={!open} onClick={() => project && void stop(project)}>
             <Power size={13} />
