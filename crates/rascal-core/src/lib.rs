@@ -2,6 +2,7 @@
 
 #[cfg(windows)]
 pub mod job;
+pub mod codex;
 pub mod process;
 pub mod pty;
 pub mod shell;

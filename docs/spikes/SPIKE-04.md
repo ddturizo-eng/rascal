@@ -1,0 +1,71 @@
+# Spike 4 — `codex app-server` desde Rust
+
+Fecha: 2026-11-21 · Sigue a [Spike 3](SPIKE-03.md) · ADR relacionado: [ADR-007](../product/ADR-007.md) (punto 4 de la semana 1) · Antecedentes: S1 y S2 en [REGISTRO.md](../product/REGISTRO.md)
+
+## Objetivo
+
+Controlar `codex app-server` desde el núcleo Rust con un turno, una aprobación y una cancelación. El servidor corre dentro de un Job Object, como los servicios del spike 3. S1 y S2 lo probaron con prototipos en Node; aquí se repite con el código que usará Rascal.
+
+## Qué se construyó
+
+| Pieza | Implementación |
+| --- | --- |
+| Lanzamiento en Job | `job::spawn_contained` (extraído del supervisor del spike 3): crea el proceso suspendido, lo asigna al Job y lo reanuda. `process.rs` ahora lo usa |
+| Cliente | `crates/rascal-core/src/codex.rs`: `AppServer` habla JSON-RPC por stdio, con un mensaje JSON por línea. Asocia respuestas por `id` con timeout de 20 s. Las notificaciones, solicitudes del servidor, stderr y cierre llegan en orden por un canal |
+| Lanzamiento | Usa el `codex.exe` nativo que instala npm (sin `codex.cmd` ni Node intermedios), o `RASCAL_CODEX`. Opciones `-c`: `model_provider="openai"`, `mcp_servers={}` y `windows.sandbox="mxc"`. Quita `OPENAI_API_KEY`, `CODEX_API_KEY` y `OPENAI_BASE_URL` para usar la cuenta de ChatGPT |
+| Protocolo | `initialize` + `initialized`, `account/read`, `windowsSandbox/readiness`, `thread/start` (efímero, `on-request`, revisor `user`, `workspace-write`), `turn/start` (escritura solo en el worktree, sin red) y `turn/interrupt` |
+| Aprobaciones | `ApprovalRequest` interpreta `item/commandExecution/requestApproval` y `item/fileChange/requestApproval`. `decide` solo envía decisiones que el servidor ofrece en `availableDecisions` |
+| Rastreo fuera del Job | Un hilo revisa el árbol de descendientes del servidor cada 200 ms, usando PID padre y hora de creación. Registra los procesos que no están en el Job. Ver hallazgo 1 |
+| Cierre | `shutdown(grace)` cierra stdin, espera al servidor y termina lo que quede en el Job. Después termina uno a uno los descendientes rastreados fuera del Job. `confirmed` solo es `true` si el Job llegó a 0 procesos y ningún rastreado sigue vivo |
+| Prueba real | `cargo run -p rascal-core --example codex_spike [escenario…]`. Cada escenario usa un App Server nuevo y un repo Git descartable en `%USERPROFILE%\.rascal-lab\s4-<id>-<escenario>`, con log JSONL de todos los mensajes |
+
+## Resultados
+
+Codex CLI 0.171.0, cuenta ChatGPT (plan Plus), sandbox MXC y `model_reasoning_effort="low"`.
+
+| Verificación | Estado |
+| --- | --- |
+| `cargo test -p rascal-core`: 25 tests (5 del cliente con un servidor falso en Node y 2 nuevos de `job`), 3 corridas sin fallos | ✅ |
+| Test: respuestas asociadas por `id`, errores JSON-RPC, notificaciones en orden | ✅ |
+| Test: aprobación de ida y vuelta; `decide` rechaza una decisión que no se ofreció | ✅ |
+| Test: el servidor sale y deja un nieto; `shutdown` lo termina y confirma | ✅ |
+| Test: un servidor que ignora el cierre de stdin se termina con el Job | ✅ |
+| Test: si la conexión se cierra, las solicitudes pendientes fallan sin bloquearse | ✅ |
+| **turn**: Codex editó `hello.txt` en el worktree; estado `completed`; grupo vacío al cerrar | ✅ |
+| **decline**: pidió permiso para escribir fuera del worktree; se respondió `cancel`; `outside.txt` intacto; turno `interrupted` | ✅ (ver hallazgo 3) |
+| **accept**: `accept` una sola vez → `outside.txt` cambió; turno `completed` | ✅ |
+| **accept**, segundo turno del mismo hilo: la misma acción volvió a pedir permiso; rechazada; archivo intacto | ✅ |
+| **cancel-pending**: `turn/interrupt` con la solicitud sin responder → `interrupted`, archivo intacto, grupo vacío | ✅ |
+| **cancel-sandboxed**: `node long.cjs` y su hijo, en el sandbox, quedaron en el Job. Tras `interrupt` seguían vivos; el cierre los terminó y no apareció el marcador final | ✅ |
+| **cancel-approved**: con permisos ampliados aprobados una vez, los procesos **quedaron fuera del Job**. El rastreo los encontró y el cierre los terminó (3 procesos): 0 vivos y sin marcador final | ✅ con rastreo · ❌ solo con el Job |
+| Caída simulada (`exit` sin cerrar) con el comando aprobado vivo, antes y después de `interrupt` | ✅ murieron en ≤ 1 s |
+
+## Hallazgos
+
+1. **Un comando con permisos ampliados aprobado escapa del Job.** La cadena aparente es `codex.exe → pwsh.exe → node.exe → node.exe`. Ni `pwsh` ni sus hijos pertenecen al Job y sobreviven a `TerminateJobObject`: sin el rastreo seguían vivos 30 s después del cierre. Pasó igual dentro y fuera del paquete MSIX (proceso lanzado por WMI). No es el alias de `WindowsApps`: lanzado por Rascal, ese `pwsh` sí queda en el Job (test en `job.rs`). Es probable que lo cree `codex-windows-sandbox-service.exe` asignando `codex.exe` como padre, pero no se confirmó. **Esto contradice lo que S2 registró** para el comando aprobado. S2 lanzaba el servidor desde Node y asignaba el Job después; quizá el mecanismo cambió o la prueba de S2 midió otra cosa.
+2. **Los comandos dentro del sandbox sí quedan en el Job.** MXC los lanza como `codex.exe → powershell.exe → …`, todos dentro del grupo.
+3. **`decline` no siempre se ofrece.** `availableDecisions` traía `accept`, `acceptWithExecpolicyAmendment` (un objeto) y `cancel`. Rascal solo envía lo ofrecido, así que el rechazo fue `cancel`, que además termina el turno. S1 ya vio que el servidor acepta `decline` aunque no lo ofrezca. Rascal no se apoya en eso.
+4. **`turn/interrupt` no detiene los comandos.** Devolvió `interrupted` en menos de 1 s con los procesos vivos, como en S1. Rascal debe cerrar el servidor y confirmar antes de liberar el worktree.
+5. **Con cierre ordenado, los procesos escapados sobreviven; en una caída, no.** Tras cerrar stdin y terminar el Job, siguieron vivos. Cuando el proceso dueño salía de golpe, murieron en menos de 1 s. No se sabe por qué; no hay que contar con ello.
+6. **El paquete MSIX virtualiza `%LOCALAPPDATA%`.** Esta sesión corre dentro del paquete de Claude Desktop. Lo que escribe en `%LOCALAPPDATA%` va a `…\Packages\Claude_…\LocalCache\Local`, pero el sandbox de Codex corre fuera del paquete y ve la ruta real. Con el repo ahí, Codex no pudo escribir y el primer comando empezó en `C:\Windows\system32`. Rascal no está empaquetado y no debería verse afectado, pero los worktrees y datos que Codex toque no deben vivir en `%LOCALAPPDATA%` si Rascal llega a empaquetarse como MSIX.
+7. **`mcp_servers={}` no desactiva los MCP de plugins.** Arrancaron `codex_apps`, `capcut`, `node_repl` y `cua_repl` (los dos últimos fallaron). Son ruido en los eventos y tiempo de arranque.
+8. Los turnos tardaron entre 8 y 20 s y la cuenta fue `chatgpt` en todos. `account/rateLimits/updated` informa el uso de la ventana de 5 h (12 % al empezar).
+
+## Limitaciones conocidas
+
+- El rastreo usa PID padre, sondeado cada 200 ms. Un intermediario que muera antes del sondeo deja a sus hijos sin rastro. Los procesos escapados tampoco mueren con `KILL_ON_JOB_CLOSE`. Esa caída simulada pasó, pero no está garantizado.
+- Los procesos rastreados viven en memoria. Si Rascal se reinicia, la reconciliación de S2 necesita guardarlos (PID + hora de creación) junto al intento.
+- Solo se probaron aprobaciones de comandos. Faltan `item/fileChange/requestApproval` y la solicitud de ampliar permisos (`item/permissions/requestApproval`).
+- Sin integración en la UI ni en Tauri: el spike llega hasta el núcleo y el ejemplo.
+- En Unix, `shutdown` solo termina el servidor.
+
+## Decisión propuesta
+
+- Mantener un App Server y un Job por intento, con el rastreo de descendientes como segunda red. `confirmed` exige el Job vacío y ningún rastreado vivo.
+- Hasta entender el hallazgo 1, tratar la aprobación de permisos ampliados como riesgo. Opciones: deshabilitarla en v0.1 (solo sandbox + rechazo), o permitirla con rastreo y bloquear el worktree si no se confirma la detención.
+
+## Pendiente
+
+- Confirmar quién crea el proceso aprobado (ETW o Process Monitor) y si una opción de Codex lo mantiene en el Job.
+- Panel de agente en la UI: eventos del turno, solicitudes con las decisiones ofrecidas y cancelación con confirmación.
+- Persistir el intento (servidor, Job y rastreados) para reconciliar tras reiniciar.

@@ -8,6 +8,7 @@ description = "Núcleo de Rascal sin dependencia de la UI: PTY, procesos, Git, p
 [dependencies]
 portable-pty.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [

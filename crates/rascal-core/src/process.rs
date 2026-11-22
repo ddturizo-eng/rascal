@@ -298,19 +298,8 @@ impl Supervisor {
 
         #[cfg(windows)]
         {
-            use std::os::windows::io::AsRawHandle;
-            use std::os::windows::process::CommandExt;
-            const CREATE_SUSPENDED: u32 = 0x0000_0004;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            let job = Arc::new(crate::job::Job::new()?);
-            cmd.creation_flags(CREATE_SUSPENDED | CREATE_NO_WINDOW);
-            let mut child = cmd.spawn().map_err(|e| format!("no se pudo iniciar {}: {e}", spec.program))?;
-            let ready = job.assign(child.as_raw_handle()).and_then(|_| crate::job::resume_process(child.id()));
-            if let Err(e) = ready {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(e);
-            }
+            let (child, job) = crate::job::spawn_contained(&mut cmd)?;
+            let job = Arc::new(job);
             let mut shared = self.shared.lock().unwrap();
             if let Some(run) = shared.runs.get_mut(key) {
                 run.pid = Some(child.id());

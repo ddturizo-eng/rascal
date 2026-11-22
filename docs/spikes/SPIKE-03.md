@@ -57,5 +57,5 @@ Servicios configurados: Rascal (Typecheck, Tests núcleo) y Averyn (Face :8001, 
 
 ## Pendiente para próximos spikes
 
-- Spike 4: `codex app-server` desde Rust, dentro de un Job Object con este supervisor.
+- Spike 4: `codex app-server` desde Rust, dentro de un Job Object con este supervisor. Hecho: [SPIKE-04](SPIKE-04.md).
 - Antes de arrancar Averyn entero desde Rascal: apagado ordenado, healthcheck HTTP y orden de arranque.
