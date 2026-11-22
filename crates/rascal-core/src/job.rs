@@ -175,7 +175,7 @@ pub fn spawn_contained(cmd: &mut std::process::Command) -> Result<(std::process:
 
 /// Proceso identificado por PID y hora de creación (FILETIME), para no confundirlo
 /// con otro que reciba el mismo PID después.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct ProcId {
     pub pid: u32,
     pub created: u64,
@@ -249,6 +249,33 @@ pub fn terminate_process(id: ProcId) -> bool {
         let ok = creation_time(id.pid) == Some(id.created) && TerminateProcess(handle, 1) != FALSE;
         CloseHandle(handle);
         ok
+    }
+}
+
+/// Termina `roots` y sus descendientes (los que sigan siendo los mismos procesos) y espera
+/// hasta `wait` a que mueran. Devuelve cuántos terminó y los que siguen vivos.
+pub fn terminate_tree(roots: &[ProcId], wait: std::time::Duration) -> (u32, Vec<ProcId>) {
+    let mut known: Vec<ProcId> = roots.to_vec();
+    let mut i = 0;
+    while i < known.len() {
+        let parent = known[i];
+        if same_alive(parent) {
+            for d in descendants(parent.pid) {
+                if !known.contains(&d) {
+                    known.push(d);
+                }
+            }
+        }
+        i += 1;
+    }
+    let killed = known.iter().filter(|id| same_alive(**id) && terminate_process(**id)).count() as u32;
+    let start = std::time::Instant::now();
+    loop {
+        known.retain(|id| same_alive(*id));
+        if known.is_empty() || start.elapsed() >= wait {
+            return (killed, known);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
     }
 }
 

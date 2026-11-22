@@ -76,6 +76,7 @@ impl Run {
     fn open(lab: &Lab) -> Result<(Run, String), String> {
         let mut spec = AppServerSpec::new(&lab.repo);
         spec.config.push(r#"model_reasoning_effort="low""#.into());
+        spec.ledger = Some(lab.root.join("ledger.json"));
         let srv = AppServer::spawn(&spec)?;
         let log = fs::File::create(lab.root.join("events.jsonl")).unwrap();
         let run = Run { srv, log, started: Instant::now() };
@@ -303,8 +304,14 @@ fn cancel_pending() -> Result<bool, String> {
 
 /// Cancela con `long.cjs` y su hijo vivos. `approved`: con permisos ampliados aprobados una vez;
 /// si no, dentro del sandbox.
-fn cancel_active(approved: bool) -> Result<bool, String> {
-    let name = if approved { "cancel-approved" } else { "cancel-sandboxed" };
+/// `reconcile`: antes de cerrar, una "instancia nueva" lee el registro en disco y termina lo que
+/// anotó, como haría Rascal tras reiniciar.
+fn cancel_active(approved: bool, reconcile: bool) -> Result<bool, String> {
+    let name = match (approved, reconcile) {
+        (true, true) => "reconcile",
+        (true, false) => "cancel-approved",
+        _ => "cancel-sandboxed",
+    };
     let lab = Lab::new(name);
     let (mut run, thread) = Run::open(&lab)?;
     let prompt = if approved {
@@ -351,12 +358,6 @@ fn cancel_active(approved: bool) -> Result<bool, String> {
         say(&format!("  caída simulada; PIDs de prueba {pids:?} en {}", lab.repo.display()));
         std::process::exit(3);
     }
-
-    if std::env::var("SPIKE_CRASH").as_deref() == Ok("before") {
-        // Simula la caída de Rascal: sale sin cerrar nada. Windows cierra el handle del Job.
-        say(&format!("  caída simulada; PIDs de prueba {pids:?} en {}", lab.repo.display()));
-        std::process::exit(3);
-    }
     run.srv.turn_interrupt(&thread, &turn)?;
     let status = run.until_done(&turn, |r, req| {
         r.srv.decide(req, Decision::Cancel).expect("respuesta a la aprobación");
@@ -368,7 +369,26 @@ fn cancel_active(approved: bool) -> Result<bool, String> {
         say(&format!("  caída simulada tras interrupt; PIDs de prueba {pids:?}"));
         std::process::exit(3);
     }
+    if reconcile {
+        let ledger = lab.root.join("ledger.json");
+        let record = rascal_core::ledger::read(&ledger)?.ok_or("no hay registro en disco")?;
+        let escaped: Vec<u32> = pids.iter().copied().filter(|p| !job.contains(p)).collect();
+        let recorded = escaped.iter().all(|p| record.strays.iter().any(|s| s.pid == *p));
+        say(&format!("  registro: servidor {} · fuera del Job {:?} · incluye los escapados {escaped:?}: {recorded}", record.server.pid, record.strays.iter().map(|p| p.pid).collect::<Vec<_>>()));
+        let r = rascal_core::ledger::reconcile(&ledger)?;
+        std::thread::sleep(Duration::from_millis(500));
+        let alive: Vec<u32> = pids.iter().copied().filter(|&p| process_alive(p)).collect();
+        let s = run.close();
+        let file_left = ledger.exists();
+        let finished = lab.repo.join("finished.txt").exists();
+        return Ok(check(
+            name,
+            !escaped.is_empty() && recorded && r.confirmed && alive.is_empty() && s.confirmed && !file_left && !finished,
+            format!("escapados {}, en el registro {recorded}, reconciliación {r:?}, vivos después {}, cierre confirmado {}, registro borrado {}, marcador final {finished}", escaped.len(), alive.len(), s.confirmed, !file_left),
+        ));
+    }
     let s = run.close();
+    let ledger_left = lab.root.join("ledger.json").exists();
     let alive_after_close: Vec<u32> = pids.iter().copied().filter(|&p| process_alive(p)).collect();
     if !alive_after_close.is_empty() {
         let t0 = Instant::now();
@@ -385,8 +405,8 @@ fn cancel_active(approved: bool) -> Result<bool, String> {
     let finished = lab.repo.join("finished.txt").exists();
     Ok(check(
         name,
-        status == "interrupted" && tracked_ok && s.confirmed && alive_after_close.is_empty() && !finished,
-        format!("en el Job {in_job}, rastreados {tracked_ok}, terminados fuera del Job {}, vivos tras interrupt {}, tras cierre {}, confirmado {}, marcador final {finished}", s.strays, alive_after_interrupt.len(), alive_after_close.len(), s.confirmed),
+        status == "interrupted" && tracked_ok && s.confirmed && !ledger_left && alive_after_close.is_empty() && !finished,
+        format!("en el Job {in_job}, rastreados {tracked_ok}, terminados fuera del Job {}, vivos tras interrupt {}, tras cierre {}, confirmado {}, registro borrado {}, marcador final {finished}", s.strays, alive_after_interrupt.len(), alive_after_close.len(), s.confirmed, !ledger_left),
     ))
 }
 
@@ -408,7 +428,7 @@ fn diag() -> Result<bool, String> {
 }
 
 fn main() {
-    let all = ["turn", "decline", "accept", "cancel-pending", "cancel-approved", "cancel-sandboxed"];
+    let all = ["turn", "decline", "accept", "cancel-pending", "cancel-approved", "cancel-sandboxed", "reconcile"];
     let args: Vec<String> = std::env::args().skip(1).collect();
     let chosen: Vec<&str> = if args.is_empty() { all.to_vec() } else { args.iter().map(String::as_str).collect() };
     let mut failed = 0;
@@ -420,8 +440,9 @@ fn main() {
             "decline" => decline(),
             "accept" => accept(),
             "cancel-pending" => cancel_pending(),
-            "cancel-approved" => cancel_active(true),
-            "cancel-sandboxed" => cancel_active(false),
+            "cancel-approved" => cancel_active(true, false),
+            "cancel-sandboxed" => cancel_active(false, false),
+            "reconcile" => cancel_active(true, true),
             other => Err(format!("escenario desconocido: {other}")),
         };
         match result {

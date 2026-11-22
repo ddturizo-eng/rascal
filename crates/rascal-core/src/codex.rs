@@ -45,13 +45,15 @@ pub struct AppServerSpec {
     pub cwd: PathBuf,
     /// Sustituciones `-c clave=valor` de la configuración de Codex.
     pub config: Vec<String>,
+    /// Archivo donde se registran los procesos fuera del Job (ver [`crate::ledger`]).
+    pub ledger: Option<PathBuf>,
 }
 
 impl AppServerSpec {
     /// Codex encontrado en el sistema y la configuración validada en S1/S2:
     /// proveedor `openai`, sin servidores MCP y sandbox MXC en Windows.
     pub fn new(cwd: impl Into<PathBuf>) -> Self {
-        AppServerSpec { program: find_codex(), cwd: cwd.into(), config: default_config() }
+        AppServerSpec { program: find_codex(), cwd: cwd.into(), config: default_config(), ledger: None }
     }
 }
 
@@ -192,8 +194,11 @@ pub struct AppServer {
     #[cfg(windows)]
     strays: Arc<Mutex<HashSet<crate::job::ProcId>>>,
     tracking: Arc<AtomicBool>,
+    tracker: Mutex<Option<thread::JoinHandle<()>>>,
     #[cfg(windows)]
     server_id: crate::job::ProcId,
+    /// Registro en disco del intento; existe mientras la detención no esté confirmada.
+    ledger: Option<PathBuf>,
 }
 
 impl AppServer {
@@ -210,11 +215,16 @@ impl AppServer {
         for var in API_KEY_VARS {
             cmd.env_remove(var);
         }
-        Self::from_command(cmd)
+        Self::from_command_with_ledger(cmd, spec.ledger.clone())
     }
 
     /// Lanza cualquier comando que hable el protocolo (los tests usan un servidor falso).
-    pub fn from_command(mut cmd: Command) -> Result<Self, String> {
+    pub fn from_command(cmd: Command) -> Result<Self, String> {
+        Self::from_command_with_ledger(cmd, None)
+    }
+
+    /// Como [`from_command`](Self::from_command), registrando en `ledger` los procesos fuera del Job.
+    pub fn from_command_with_ledger(mut cmd: Command, ledger: Option<PathBuf>) -> Result<Self, String> {
         cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         #[cfg(windows)]
         let (mut child, job) = crate::job::spawn_contained(&mut cmd)?;
@@ -271,19 +281,35 @@ impl AppServer {
             #[cfg(windows)]
             strays: Arc::default(),
             tracking: Arc::new(AtomicBool::new(true)),
+            tracker: Mutex::new(None),
             #[cfg(windows)]
             server_id: crate::job::ProcId { pid, created: crate::job::creation_time(pid).unwrap_or(0) },
+            ledger,
         };
         #[cfg(windows)]
         {
+            // El registro existe desde el arranque: si Rascal cae, su presencia marca el intento como incierto.
+            if let Some(path) = &server.ledger {
+                let record = crate::ledger::Record::new(server.server_id, std::iter::empty());
+                if let Err(e) = crate::ledger::write(path, &record) {
+                    let _ = server.shutdown(Duration::ZERO);
+                    return Err(e);
+                }
+            }
             let (job, strays, tracking) = (server.job.clone(), server.strays.clone(), server.tracking.clone());
-            let id = server.server_id;
-            thread::spawn(move || {
+            let (id, ledger) = (server.server_id, server.ledger.clone());
+            let tracker = thread::spawn(move || {
                 while tracking.load(Ordering::Relaxed) {
-                    scan_strays(id, &job, &strays);
+                    if scan_strays(id, &job, &strays) {
+                        if let Some(path) = &ledger {
+                            let strays = strays.lock().unwrap();
+                            let _ = crate::ledger::write(path, &crate::ledger::Record::new(id, strays.iter().copied()));
+                        }
+                    }
                     thread::sleep(TRACK_EVERY);
                 }
             });
+            *server.tracker.lock().unwrap() = Some(tracker);
         }
         Ok(server)
     }
@@ -448,39 +474,42 @@ impl AppServer {
         let (terminated, group_empty) = self.terminate_group();
         let _ = self.child.lock().unwrap().wait();
         self.tracking.store(false, Ordering::Relaxed);
+        if let Some(tracker) = self.tracker.lock().unwrap().take() {
+            let _ = tracker.join();
+        }
         let (strays, strays_gone) = self.terminate_strays();
-        Shutdown { exited_on_close, terminated, strays, confirmed: group_empty && strays_gone }
+        let confirmed = group_empty && strays_gone;
+        self.settle_ledger(confirmed);
+        Shutdown { exited_on_close, terminated, strays, confirmed }
+    }
+
+    /// Detención confirmada: borra el registro. Si no, lo deja con lo que siga vivo,
+    /// para que `ledger::reconcile` lo termine (o mantenga el bloqueo) tras reiniciar.
+    #[cfg(windows)]
+    fn settle_ledger(&self, confirmed: bool) {
+        let Some(path) = &self.ledger else { return };
+        if confirmed {
+            let _ = crate::ledger::remove(path);
+        } else {
+            let strays = self.strays.lock().unwrap();
+            let _ = crate::ledger::write(path, &crate::ledger::Record::new(self.server_id, strays.iter().copied()));
+        }
+    }
+
+    /// Sin rastreo fuera de Windows todavía: el registro no se usa.
+    #[cfg(not(windows))]
+    fn settle_ledger(&self, _confirmed: bool) {
+        let _ = &self.ledger;
     }
 
     /// Termina los descendientes que quedaron fuera del Job (y los hijos que tengan).
     #[cfg(windows)]
     fn terminate_strays(&self) -> (u32, bool) {
-        use crate::job::{descendants, same_alive, terminate_process};
-        let mut known: Vec<_> = self.strays.lock().unwrap().iter().copied().collect();
-        let mut i = 0;
-        while i < known.len() {
-            let parent = known[i];
-            for d in if same_alive(parent) { descendants(parent.pid) } else { Vec::new() } {
-                if !known.contains(&d) {
-                    known.push(d);
-                }
-            }
-            i += 1;
-        }
-        let mut killed = 0;
-        for id in &known {
-            if same_alive(*id) && terminate_process(*id) {
-                killed += 1;
-            }
-        }
-        let start = Instant::now();
-        while start.elapsed() < CONFIRM_WAIT {
-            if !known.iter().any(|id| same_alive(*id)) {
-                return (killed, true);
-            }
-            thread::sleep(Duration::from_millis(50));
-        }
-        (killed, false)
+        let mut strays = self.strays.lock().unwrap();
+        let known: Vec<_> = strays.iter().copied().collect();
+        let (killed, survivors) = crate::job::terminate_tree(&known, CONFIRM_WAIT);
+        *strays = survivors.into_iter().collect();
+        (killed, strays.is_empty())
     }
 
     #[cfg(not(windows))]
@@ -519,17 +548,23 @@ impl AppServer {
 
 /// Registra los descendientes del servidor (y de los ya registrados) que no están en el Job.
 #[cfg(windows)]
-fn scan_strays(server: crate::job::ProcId, job: &crate::job::Job, strays: &Mutex<HashSet<crate::job::ProcId>>) {
+/// Devuelve `true` si el conjunto registrado cambió.
+fn scan_strays(server: crate::job::ProcId, job: &crate::job::Job, strays: &Mutex<HashSet<crate::job::ProcId>>) -> bool {
     let known: Vec<_> = strays.lock().unwrap().iter().copied().filter(|id| crate::job::same_alive(*id)).collect();
     let server_alive = crate::job::same_alive(server);
     let roots: Vec<u32> = server_alive.then_some(server.pid).into_iter().chain(known.iter().map(|id| id.pid)).collect();
     let tree: Vec<_> = roots.into_iter().flat_map(crate::job::descendants).collect();
     // Los miembros se leen después del árbol: un proceso recién creado (conhost, por ejemplo)
     // puede tardar un instante en aparecer en el Job.
-    let Ok(members) = job.pids() else { return };
+    let Ok(members) = job.pids() else { return false };
     let mut strays = strays.lock().unwrap();
+    let before = strays.len();
     strays.retain(|id| !members.contains(&id.pid));
-    strays.extend(tree.into_iter().filter(|d| !members.contains(&d.pid)));
+    let mut changed = strays.len() != before;
+    for d in tree.into_iter().filter(|d| !members.contains(&d.pid)) {
+        changed |= strays.insert(d);
+    }
+    changed
 }
 
 fn route(msg: Value, tx: &mpsc::Sender<Incoming>, pending: &Pending) {
@@ -600,6 +635,21 @@ rl.on('close', () => { if (!process.env.FAKE_LINGER) process.exit(0); });
             cmd.env("FAKE_LINGER", "1");
         }
         AppServer::from_command(cmd).expect("node en PATH")
+    }
+
+    #[test]
+    fn ledger_exists_while_running_and_is_removed_on_confirmed_shutdown() {
+        let path = std::env::temp_dir().join(format!("rascal-codex-ledger-{}", std::process::id())).join("attempt.json");
+        let _ = std::fs::remove_file(&path);
+        let mut cmd = Command::new("node");
+        cmd.arg("-e").arg(FAKE);
+        let srv = AppServer::from_command_with_ledger(cmd, Some(path.clone())).expect("node en PATH");
+        let record = crate::ledger::read(&path).unwrap().expect("registro creado al arrancar");
+        assert_eq!(record.server.pid, srv.pid());
+        assert!(record.strays.is_empty());
+        let result = srv.shutdown(Duration::from_secs(5));
+        assert!(result.confirmed);
+        assert_eq!(crate::ledger::read(&path).unwrap(), None, "detención confirmada: registro borrado");
     }
 
     fn next_matching(srv: &AppServer, f: impl Fn(&Incoming) -> bool) -> Incoming {

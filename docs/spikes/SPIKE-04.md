@@ -17,6 +17,7 @@ Controlar `codex app-server` desde el núcleo Rust con un turno, una aprobación
 | Aprobaciones | `ApprovalRequest` interpreta `item/commandExecution/requestApproval` y `item/fileChange/requestApproval`. `decide` solo envía decisiones que el servidor ofrece en `availableDecisions` |
 | Rastreo fuera del Job | Un hilo revisa el árbol de descendientes del servidor cada 200 ms, usando PID padre y hora de creación. Registra los procesos que no están en el Job. Ver hallazgo 1 |
 | Cierre | `shutdown(grace)` cierra stdin, espera al servidor y termina lo que quede en el Job. Después termina uno a uno los descendientes rastreados fuera del Job. `confirmed` solo es `true` si el Job llegó a 0 procesos y ningún rastreado sigue vivo |
+| Registro en disco | `ledger.rs`: con `AppServerSpec::ledger`, el servidor escribe un JSON (servidor + rastreados, PID y hora de creación) al arrancar y cada vez que cambia el rastreo. `shutdown` lo borra solo si `confirmed`; si no, lo deja con los supervivientes. `ledger::reconcile` lo lee tras reiniciar, termina lo que siga vivo (y sus descendientes) y lo borra si no queda nada. Mientras el archivo exista, el intento cuenta como no confirmado |
 | Prueba real | `cargo run -p rascal-core --example codex_spike [escenario…]`. Cada escenario usa un App Server nuevo y un repo Git descartable en `%USERPROFILE%\.rascal-lab\s4-<id>-<escenario>`, con log JSONL de todos los mensajes |
 
 ## Resultados
@@ -25,7 +26,7 @@ Codex CLI 0.171.0, cuenta ChatGPT (plan Plus), sandbox MXC y `model_reasoning_ef
 
 | Verificación | Estado |
 | --- | --- |
-| `cargo test -p rascal-core`: 25 tests (5 del cliente con un servidor falso en Node y 2 nuevos de `job`), 3 corridas sin fallos | ✅ |
+| `cargo test -p rascal-core`: 29 tests (6 del cliente con un servidor falso en Node, 2 nuevos de `job` y 3 del registro), 3 corridas sin fallos | ✅ |
 | Test: respuestas asociadas por `id`, errores JSON-RPC, notificaciones en orden | ✅ |
 | Test: aprobación de ida y vuelta; `decide` rechaza una decisión que no se ofreció | ✅ |
 | Test: el servidor sale y deja un nieto; `shutdown` lo termina y confirma | ✅ |
@@ -38,6 +39,7 @@ Codex CLI 0.171.0, cuenta ChatGPT (plan Plus), sandbox MXC y `model_reasoning_ef
 | **cancel-pending**: `turn/interrupt` con la solicitud sin responder → `interrupted`, archivo intacto, grupo vacío | ✅ |
 | **cancel-sandboxed**: `node long.cjs` y su hijo, en el sandbox, quedaron en el Job. Tras `interrupt` seguían vivos; el cierre los terminó y no apareció el marcador final | ✅ |
 | **cancel-approved**: con permisos ampliados aprobados una vez, los procesos **quedaron fuera del Job**. El rastreo los encontró y el cierre los terminó (3 procesos): 0 vivos y sin marcador final | ✅ con rastreo · ❌ solo con el Job |
+| **reconcile**: con el comando aprobado vivo, otra lectura del registro (como tras reiniciar) encontró los 2 escapados anotados y los terminó; 0 vivos, cierre confirmado y registro borrado | ✅ |
 | Caída simulada (`exit` sin cerrar) con el comando aprobado vivo, antes y después de `interrupt` | ✅ murieron en ≤ 1 s |
 
 ## Hallazgos
@@ -54,7 +56,9 @@ Codex CLI 0.171.0, cuenta ChatGPT (plan Plus), sandbox MXC y `model_reasoning_ef
 ## Limitaciones conocidas
 
 - El rastreo usa PID padre, sondeado cada 200 ms. Un intermediario que muera antes del sondeo deja a sus hijos sin rastro. Los procesos escapados tampoco mueren con `KILL_ON_JOB_CLOSE`. Esa caída simulada pasó, pero no está garantizado.
-- Los procesos rastreados viven en memoria. Si Rascal se reinicia, la reconciliación de S2 necesita guardarlos (PID + hora de creación) junto al intento.
+- El registro se escribe cuando cambia el rastreo, cada 200 ms como mucho. Un proceso que escape justo antes de una caída puede no quedar anotado.
+- `reconcile` termina también el servidor y todo su árbol si siguen vivos. Tras un reinicio real el servidor ya murió con el Job, así que solo quedan los escapados.
+- Falta quién llama a `reconcile` al arrancar Rascal y el bloqueo del worktree: los dará la capa de intentos.
 - Solo se probaron aprobaciones de comandos. Faltan `item/fileChange/requestApproval` y la solicitud de ampliar permisos (`item/permissions/requestApproval`).
 - Sin integración en la UI ni en Tauri: el spike llega hasta el núcleo y el ejemplo.
 - En Unix, `shutdown` solo termina el servidor.
@@ -68,4 +72,4 @@ Codex CLI 0.171.0, cuenta ChatGPT (plan Plus), sandbox MXC y `model_reasoning_ef
 
 - Confirmar quién crea el proceso aprobado (ETW o Process Monitor) y si una opción de Codex lo mantiene en el Job.
 - Panel de agente en la UI: eventos del turno, solicitudes con las decisiones ofrecidas y cancelación con confirmación.
-- Persistir el intento (servidor, Job y rastreados) para reconciliar tras reiniciar.
+- Llamar a `ledger::reconcile` al arrancar y bloquear el worktree mientras el registro exista.
