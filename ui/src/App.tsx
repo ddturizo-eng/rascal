@@ -14,6 +14,7 @@ import { destroySession, pruneSessions, type TermParams } from "./terminal/regis
 import { listProjects, type Project } from "./projects";
 import { AppearanceMenu } from "./appearance";
 import { ServicesPanel } from "./services/ServicesPanel";
+import { AgentPanel } from "./agent/AgentPanel";
 
 type Activity = "build" | "review" | "design";
 const ACTIVITIES: { id: Activity; label: string }[] = [
@@ -50,7 +51,7 @@ function NavPanel() {
     <div className="pane">
       <div className="row">Inbox<span className="n">0</span></div>
       <div className="row sel">Tareas<span className="n">—</span></div>
-      <div className="row">Agentes</div>
+      <div className="row link" onClick={() => openPanel("session")}>Agentes</div>
       <div className="row link" onClick={() => openPanel("services")}>Servicios</div>
       <div className="row">Archivos</div>
       <div className="row">Referencias</div>
@@ -58,6 +59,7 @@ function NavPanel() {
       <div className="row">1 · Shell, paneles y terminal</div>
       <div className="row">2 · Terminal por proyecto</div>
       <div className="row">3 · Servicios con Job Objects</div>
+      <div className="row">4 · Codex App Server</div>
     </div>
   );
 }
@@ -66,7 +68,7 @@ const components: Record<string, React.FunctionComponent<IDockviewPanelProps>> =
   nav: NavPanel,
   terminal: TerminalPanel,
   services: ServicesPanel,
-  session: () => <Placeholder title="Sesión de agente" hint="Llega en el spike 4 (Codex App Server)." />,
+  session: AgentPanel,
   detail: () => <Placeholder title="Detalle de tarea" hint="Propiedades, checks y criterios." />,
   diff: () => <Placeholder title="Diff" hint="Revisión de cambios del worktree." />,
   checks: () => <Placeholder title="Checks" hint="Resultados de QA ligados al commit." />,
@@ -234,8 +236,9 @@ export function App() {
         api.addPanel({
           id,
           component: id,
-          title: id === "services" ? "Servicios" : id,
-          position: sibling ? { referencePanel: sibling.id, direction: "within" } : { direction: "below" },
+          title: id === "services" ? "Servicios" : id === "session" ? "Sesión" : id,
+          position:
+            id === "session" || !sibling ? { direction: id === "session" ? "right" : "below" } : { referencePanel: sibling.id, direction: "within" },
         });
       };
       load(event.api, activityRef.current);

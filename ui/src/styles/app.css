@@ -188,3 +188,42 @@ html:not([data-bg="mica"]) .titlebar .status { display: none; }
 .log-line.stderr .txt { color: #ff8f87; }
 .log-line.system .txt { color: var(--s-text-tertiary); font-style: italic; }
 .svc-empty { padding: 12px; color: var(--s-text-tertiary); font: var(--s-type-meta); }
+
+/* ---------- Sesión de agente ---------- */
+.agent { height: 100%; display: flex; flex-direction: column; min-height: 0; }
+.ag-head { flex: none; display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-bottom: 1px solid var(--s-border-subtle); }
+.ag-head select { height: 26px; padding: 0 6px; border: 0; border-radius: 8px; background: var(--s-fill-hover); color: var(--s-text-primary); font: var(--s-type-body-strong); }
+.ag-head select:focus-visible { outline: none; box-shadow: var(--s-focus-ring); }
+.ag-head .spacer { flex: 1; }
+.ag-provider { font: var(--s-type-meta); color: var(--s-text-tertiary); }
+.ag-state { font: var(--s-type-meta); color: var(--s-text-secondary); white-space: nowrap; }
+.ag-usage { font: var(--s-type-meta); color: var(--s-text-tertiary); white-space: nowrap; }
+.tb-btn:disabled { opacity: 0.4; cursor: default; }
+.tb-btn.primary { background: var(--s-accent); color: var(--s-text-on-accent); }
+.tb-btn.primary:hover { background: var(--s-accent); color: var(--s-text-on-accent); filter: brightness(1.08); }
+.ag-list { flex: 1; min-height: 0; overflow: auto; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; user-select: text; }
+.ag-msg { white-space: pre-wrap; word-break: break-word; line-height: 1.5; }
+.ag-msg.from-user { align-self: flex-end; max-width: 85%; padding: 6px 10px; border-radius: 10px; background: var(--s-fill-hover); color: var(--s-text-primary); }
+.ag-msg.from-agent { color: var(--s-text-primary); }
+.ag-notice { font: var(--s-type-meta); color: var(--s-text-tertiary); font-style: italic; }
+.ag-notice.bad, .ag-error { color: #ff8f87; font-style: normal; }
+.ag-error { flex: none; font: var(--s-type-meta); padding: 4px 12px; }
+.ag-tool { border-radius: 8px; background: var(--c-terminal-bg); border: 1px solid var(--s-border-subtle); }
+.ag-tool summary { display: flex; align-items: center; gap: 8px; padding: 5px 8px; cursor: pointer; color: var(--s-text-secondary); list-style: none; }
+.ag-tool summary::-webkit-details-marker { display: none; }
+.ag-tool summary code { font: var(--s-type-code); color: var(--s-text-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1; }
+.ag-tool-state { font: var(--s-type-meta); color: var(--s-text-tertiary); white-space: nowrap; }
+.ag-tool.bad .ag-tool-state { color: #ff8f87; }
+.ag-tool pre, .ag-approval pre { margin: 0; padding: 6px 10px 8px; font: var(--s-type-code); white-space: pre-wrap; word-break: break-word; max-height: 240px; overflow: auto; color: var(--s-text-secondary); }
+.ag-approval { border-radius: 10px; padding: 10px; display: flex; flex-direction: column; gap: 6px; background: var(--s-fill-hover); border: 1px solid var(--s-border-strong); }
+.ag-approval.warn { border-color: rgba(247, 189, 85, 0.55); }
+.ag-approval-title { display: flex; align-items: center; gap: 6px; font: var(--s-type-body-strong); color: var(--s-text-primary); }
+.ag-approval.warn .ag-approval-title svg { color: #f7bd55; }
+.ag-approval-reason { color: var(--s-text-secondary); }
+.ag-approval pre { background: var(--c-terminal-bg); border-radius: 6px; padding: 6px 8px; }
+.ag-approval-cwd { font: var(--s-type-meta); color: var(--s-text-tertiary); }
+.ag-approval-warn { font: var(--s-type-meta); color: #f7d18e; line-height: 1.45; }
+.ag-compose { flex: none; display: flex; gap: 6px; align-items: flex-end; padding: 8px; border-top: 1px solid var(--s-border-subtle); }
+.ag-compose textarea { flex: 1; resize: none; min-height: 40px; max-height: 160px; padding: 7px 10px; border: 1px solid var(--s-border-subtle); border-radius: 8px; background: var(--c-terminal-bg); color: var(--s-text-primary); font: var(--s-type-body); user-select: text; }
+.ag-compose textarea:focus-visible { outline: none; box-shadow: var(--s-focus-ring); }
+.ag-compose textarea:disabled { opacity: 0.6; }

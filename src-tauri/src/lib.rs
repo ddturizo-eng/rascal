@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use tauri::ipc::{Channel, InvokeBody, InvokeResponseBody, Request, Response};
 use tauri::{AppHandle, Manager, RunEvent, State};
 
+mod agent;
 mod services;
 
 #[derive(Clone, Serialize)]
@@ -252,6 +253,13 @@ pub fn run() {
         .manage(PtyManager::new())
         .manage(Scrollback::default())
         .manage(rascal_core::process::Supervisor::new())
+        .manage(agent::Agents::default())
+        .setup(|app| {
+            // Procesos de agentes que una ejecución anterior no pudo confirmar como detenidos.
+            let handle = app.handle().clone();
+            std::thread::spawn(move || agent::reconcile_all(&handle));
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             pty_open,
             pty_attach,
@@ -269,6 +277,13 @@ pub fn run() {
             services::service_start,
             services::service_stop,
             services::service_logs,
+            agent::agent_subscribe,
+            agent::agent_list,
+            agent::agent_start,
+            agent::agent_send,
+            agent::agent_decide,
+            agent::agent_cancel,
+            agent::agent_stop,
             window_vibrancy
         ])
         .build(tauri::generate_context!())
@@ -281,6 +296,8 @@ pub fn run() {
             handle.state::<PtyManager>().kill_all();
             // Los servicios mueren con sus Job Objects; aquí se detienen de forma ordenada.
             handle.state::<rascal_core::process::Supervisor>().stop_all();
+            // Las sesiones de Codex se cierran confirmando; lo que no se confirme queda en su registro.
+            agent::stop_all(handle);
         }
     });
 }
