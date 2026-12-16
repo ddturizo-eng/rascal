@@ -6,6 +6,8 @@ pub mod job;
 pub mod ledger;
 pub mod claude;
 pub mod codex;
+pub mod attempt;
+pub mod git;
 pub mod contained;
 pub mod process;
 pub mod pty;

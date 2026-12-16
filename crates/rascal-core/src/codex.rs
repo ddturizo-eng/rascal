@@ -57,6 +57,11 @@ impl AppServerSpec {
 
 pub fn default_config() -> Vec<String> {
     let mut config = vec![r#"model_provider="openai""#.to_string(), "mcp_servers={}".to_string()];
+    // Modelo para Rascal sin tocar `~/.codex/config.toml`: útil si el de la configuración global
+    // no está disponible para la cuenta (Codex lo rechaza al empezar el turno).
+    if let Some(model) = std::env::var("RASCAL_CODEX_MODEL").ok().filter(|m| !m.trim().is_empty()) {
+        config.push(format!("model={}", serde_json::Value::String(model.trim().to_string())));
+    }
     if cfg!(windows) {
         config.push(r#"windows.sandbox="mxc""#.to_string());
     }

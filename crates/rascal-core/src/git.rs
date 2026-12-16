@@ -1,0 +1,367 @@
+//! Git por línea de comandos (ADR-007: sin `libgit2`): worktree por intento y revisión con huella.
+//!
+//! Portado del prototipo v0.1 (`src/git.mjs`). Cada llamada desactiva los hooks del repo
+//! (`core.hooksPath` a un dispositivo nulo): Rascal no ejecuta código del repositorio al crear
+//! worktrees ni al revisar. El repo registrado y sus checks siguen siendo de confianza (README).
+
+use std::collections::BTreeSet;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+
+/// Tiempo máximo de una llamada a Git.
+const GIT_TIMEOUT: Duration = Duration::from_secs(30);
+/// Límite de bytes de archivos cambiados que se leen para revisar (como el prototipo).
+pub const REVIEW_LIMIT: u64 = 16 * 1024 * 1024;
+
+#[cfg(windows)]
+const NULL_DEVICE: &str = "NUL";
+#[cfg(not(windows))]
+const NULL_DEVICE: &str = "/dev/null";
+
+/// Ejecuta `git -C cwd args…` y devuelve stdout en bytes. El error lleva el stderr de Git.
+pub fn git_bytes(cwd: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
+    let mut cmd = Command::new("git");
+    cmd.args(["-c", &format!("core.hooksPath={NULL_DEVICE}"), "-c", "core.quotepath=false", "-c", "core.fsmonitor=false"])
+        .arg("-C")
+        .arg(cwd)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let mut child = cmd.spawn().map_err(|e| format!("no se pudo ejecutar git: {e}"))?;
+    let mut out = child.stdout.take().ok_or("git sin stdout")?;
+    let mut err = child.stderr.take().ok_or("git sin stderr")?;
+    let reader = thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = out.read_to_end(&mut buf);
+        buf
+    });
+    let err_reader = thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = err.read_to_end(&mut buf);
+        buf
+    });
+    let deadline = Instant::now() + GIT_TIMEOUT;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(10)),
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("git {} no terminó en {} s", args.first().unwrap_or(&""), GIT_TIMEOUT.as_secs()));
+            }
+            Err(e) => return Err(format!("git: {e}")),
+        }
+    };
+    let stdout = reader.join().unwrap_or_default();
+    let stderr = err_reader.join().unwrap_or_default();
+    if status.success() {
+        Ok(stdout)
+    } else {
+        let msg = String::from_utf8_lossy(&stderr).trim().chars().take(800).collect::<String>();
+        Err(if msg.is_empty() { format!("git {} falló ({status})", args.first().unwrap_or(&"")) } else { msg })
+    }
+}
+
+pub fn git(cwd: &Path, args: &[&str]) -> Result<String, String> {
+    git_bytes(cwd, args).map(|b| String::from_utf8_lossy(&b).into_owned())
+}
+
+/// Raíz del repositorio que contiene `path`. Exige al menos un commit.
+pub fn repo_root(path: &Path) -> Result<PathBuf, String> {
+    let root = git(path, &["rev-parse", "--show-toplevel"])?;
+    let root = PathBuf::from(root.trim());
+    git(&root, &["rev-parse", "--verify", "HEAD^{commit}"]).map_err(|_| "el repositorio no tiene commits todavía".to_string())?;
+    Ok(root)
+}
+
+/// Commit exacto al que apunta `reference` (rama, tag o hash).
+pub fn resolve_commit(root: &Path, reference: &str) -> Result<String, String> {
+    let spec = format!("{reference}^{{commit}}");
+    let out = git(root, &["rev-parse", "--verify", "--end-of-options", &spec]).map_err(|e| format!("la referencia «{reference}» no existe: {e}"))?;
+    Ok(out.trim().to_string())
+}
+
+/// `true` si `name` es un nombre de rama válido para Git.
+pub fn valid_branch(root: &Path, name: &str) -> bool {
+    git(root, &["check-ref-format", "--branch", name]).is_ok()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum WorktreeOutcome {
+    Created,
+    /// Ya existía con la rama esperada: un reintento tras una interrupción.
+    Reused,
+}
+
+/// Normaliza una ruta para compararla con la que imprime Git (`C:/x/y` en Windows).
+fn path_key(p: &Path) -> String {
+    let s = p.to_string_lossy().replace('\\', "/");
+    let s = s.trim_end_matches('/').to_string();
+    if cfg!(windows) {
+        s.to_lowercase()
+    } else {
+        s
+    }
+}
+
+/// Worktree registrado en `dir`: su lista de atributos (`HEAD …`, `branch …`, `prunable …`).
+fn registered_worktree(root: &Path, dir: &Path) -> Result<Option<Vec<String>>, String> {
+    let list = git(root, &["worktree", "list", "--porcelain", "-z"])?;
+    let want = path_key(dir);
+    let fields: Vec<&str> = list.split('\0').collect();
+    let mut i = 0;
+    while i < fields.len() {
+        if let Some(path) = fields[i].strip_prefix("worktree ") {
+            let mut attrs = Vec::new();
+            let mut j = i + 1;
+            while j < fields.len() && !fields[j].is_empty() {
+                attrs.push(fields[j].to_string());
+                j += 1;
+            }
+            if path_key(Path::new(path)) == want {
+                return Ok(Some(attrs));
+            }
+            i = j;
+        }
+        i += 1;
+    }
+    Ok(None)
+}
+
+/// Crea el worktree `dir` con la rama nueva `branch` en `commit`, o reutiliza uno que ya exista
+/// con esa rama. Rechaza cualquier otro origen: carpeta ajena, rama existente u otra rama.
+pub fn ensure_worktree(root: &Path, dir: &Path, branch: &str, commit: &str) -> Result<WorktreeOutcome, String> {
+    if !valid_branch(root, branch) {
+        return Err(format!("nombre de rama no válido: {branch}"));
+    }
+    if let Some(attrs) = registered_worktree(root, dir)? {
+        if attrs.iter().any(|a| a.starts_with("prunable")) {
+            return Err(format!("el worktree {} está registrado pero su carpeta no existe. Ejecuta `git worktree prune` en el repo y reintenta", dir.display()));
+        }
+        if !attrs.iter().any(|a| a == &format!("branch refs/heads/{branch}")) {
+            return Err(format!("el worktree {} existe con otra rama", dir.display()));
+        }
+        return Ok(WorktreeOutcome::Reused);
+    }
+    if dir.exists() {
+        return Err(format!("la carpeta {} ya existe y no es un worktree de este repo", dir.display()));
+    }
+    let branch_ref = format!("refs/heads/{branch}");
+    if git(root, &["rev-parse", "--verify", "--quiet", &branch_ref]).is_ok() {
+        return Err(format!("la rama {branch} ya existe sin worktree: revisa su origen antes de reutilizarla"));
+    }
+    if let Some(parent) = dir.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("no se pudo crear {}: {e}", parent.display()))?;
+    }
+    let dir_s = dir.to_string_lossy().into_owned();
+    git(root, &["worktree", "add", "-b", branch, &dir_s, commit])?;
+    Ok(WorktreeOutcome::Created)
+}
+
+/// Tipo de cambio respecto a la base.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ChangeKind {
+    Added,
+    Modified,
+    Deleted,
+    /// Cambio de tipo (archivo ↔ enlace) u otro estado de Git.
+    Other,
+    /// Archivo nuevo que Git aún no rastrea (fuera de `.gitignore`).
+    Untracked,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileChange {
+    pub path: String,
+    pub kind: ChangeKind,
+    /// SHA-256 del contenido actual; `None` si se borró.
+    pub sha256: Option<String>,
+    pub binary: bool,
+    pub size: u64,
+}
+
+/// Estado revisable de un worktree frente a su commit base (SPEC-003).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Review {
+    pub base: String,
+    pub files: Vec<FileChange>,
+    /// Diff de lo rastreado más el contenido de los archivos nuevos (binarios, solo su hash).
+    pub diff: String,
+    /// Cambia si cambia la base, el diff rastreado o el contenido de cualquier archivo en alcance.
+    pub fingerprint: String,
+}
+
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn split_nul(bytes: &[u8]) -> Vec<String> {
+    bytes.split(|b| *b == 0).filter(|s| !s.is_empty()).map(|s| String::from_utf8_lossy(s).into_owned()).collect()
+}
+
+/// Diff y huella de `worktree` respecto a `base`, sin tocar el índice (nada de `git add`).
+/// Rechaza enlaces y entradas especiales que no se pueden verificar, y cambios de más de 16 MiB.
+pub fn review(worktree: &Path, base: &str) -> Result<Review, String> {
+    let opts = ["--no-ext-diff", "--no-textconv", "--no-renames"];
+    let mut args: Vec<&str> = vec!["diff"];
+    args.extend(opts);
+    args.extend(["--binary", "--full-index", base, "--"]);
+    let tracked = git_bytes(worktree, &args)?;
+
+    let mut args: Vec<&str> = vec!["diff"];
+    args.extend(opts);
+    args.extend(["--name-status", "-z", base, "--"]);
+    let status = split_nul(&git_bytes(worktree, &args)?);
+    let mut kinds: Vec<(String, ChangeKind)> = status
+        .chunks(2)
+        .filter(|c| c.len() == 2)
+        .map(|c| {
+            let kind = match c[0].chars().next() {
+                Some('A') => ChangeKind::Added,
+                Some('M') => ChangeKind::Modified,
+                Some('D') => ChangeKind::Deleted,
+                _ => ChangeKind::Other,
+            };
+            (c[1].clone(), kind)
+        })
+        .collect();
+    let untracked = split_nul(&git_bytes(worktree, &["ls-files", "--others", "--exclude-standard", "-z"])?);
+    kinds.extend(untracked.iter().map(|p| (p.clone(), ChangeKind::Untracked)));
+    kinds.sort_by(|a, b| a.0.cmp(&b.0));
+    kinds.dedup_by(|a, b| a.0 == b.0);
+
+    let canonical_root = std::fs::canonicalize(worktree).map_err(|e| format!("worktree inaccesible: {e}"))?;
+    let untracked: BTreeSet<&String> = untracked.iter().collect();
+    let mut files = Vec::new();
+    let mut additions = Vec::new();
+    let mut total = 0u64;
+    for (path, kind) in kinds {
+        let full = worktree.join(&path);
+        let Ok(meta) = std::fs::symlink_metadata(&full) else {
+            files.push(FileChange { path, kind: ChangeKind::Deleted, sha256: None, binary: false, size: 0 });
+            continue;
+        };
+        let real = std::fs::canonicalize(&full).map_err(|e| format!("{path}: {e}"))?;
+        if !meta.is_file() || meta.file_type().is_symlink() || !real.starts_with(&canonical_root) {
+            return Err(format!("Git encontró un enlace o una entrada especial que Rascal no puede verificar: {path}"));
+        }
+        total += meta.len();
+        if total > REVIEW_LIMIT {
+            return Err("los cambios exceden el límite de revisión de 16 MiB".into());
+        }
+        let bytes = std::fs::read(&full).map_err(|e| format!("{path}: {e}"))?;
+        let hash = sha256_hex(&bytes);
+        let binary = bytes.contains(&0);
+        if untracked.contains(&path) {
+            let body = if binary { format!("[binario · SHA-256 {hash}]") } else { String::from_utf8_lossy(&bytes).into_owned() };
+            additions.push(format!("+++ {path} (archivo nuevo)\n{body}"));
+        }
+        files.push(FileChange { path, kind, sha256: Some(hash), binary, size: meta.len() });
+    }
+
+    let mut diff = String::from_utf8_lossy(&tracked).into_owned();
+    for a in additions {
+        if !diff.is_empty() {
+            diff.push_str("\n\n");
+        }
+        diff.push_str(&a);
+    }
+    let prints: Vec<(&str, Option<&str>)> = files.iter().map(|f| (f.path.as_str(), f.sha256.as_deref())).collect();
+    let mut material = Vec::new();
+    material.extend_from_slice(base.as_bytes());
+    material.push(0);
+    material.extend_from_slice(&tracked);
+    material.push(0);
+    material.extend_from_slice(serde_json::to_string(&prints).map_err(|e| e.to_string())?.as_bytes());
+    Ok(Review { base: base.to_string(), files, diff, fingerprint: sha256_hex(&material) })
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use std::fs;
+
+    /// Repo descartable con un commit: `a.txt`, `del.txt` y `bin.dat`.
+    pub(crate) fn temp_repo(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("rascal-git-{name}-{}-{}", std::process::id(), crate::attempt::now_ms()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("a.txt"), "uno\n").unwrap();
+        fs::write(dir.join("del.txt"), "borrar\n").unwrap();
+        fs::write(dir.join("bin.dat"), [0u8, 1, 2, 3]).unwrap();
+        git(&dir, &["init", "-q", "-b", "main"]).unwrap();
+        git(&dir, &["config", "core.autocrlf", "false"]).unwrap();
+        git(&dir, &["add", "."]).unwrap();
+        git(&dir, &["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "base"]).unwrap();
+        dir
+    }
+
+    #[test]
+    fn worktree_is_created_then_reused_and_foreign_origins_are_rejected() {
+        let repo = temp_repo("wt");
+        let root = repo_root(&repo).unwrap();
+        let base = resolve_commit(&root, "HEAD").unwrap();
+        // Un cambio sin commit en el checkout principal no debe moverse.
+        fs::write(repo.join("a.txt"), "local\n").unwrap();
+        let wt = repo.with_extension("wt").join("t-1");
+        assert_eq!(ensure_worktree(&root, &wt, "rascal/t-1", &base).unwrap(), WorktreeOutcome::Created);
+        assert_eq!(fs::read_to_string(wt.join("a.txt")).unwrap(), "uno\n");
+        assert_eq!(fs::read_to_string(repo.join("a.txt")).unwrap(), "local\n");
+        assert_eq!(ensure_worktree(&root, &wt, "rascal/t-1", &base).unwrap(), WorktreeOutcome::Reused, "reintento sin duplicar");
+        assert!(ensure_worktree(&root, &wt, "rascal/otra", &base).unwrap_err().contains("otra rama"));
+        let other = repo.with_extension("wt").join("t-2");
+        assert!(ensure_worktree(&root, &other, "rascal/t-1", &base).unwrap_err().contains("ya existe"), "rama ya usada");
+        fs::create_dir_all(repo.with_extension("wt").join("ajena")).unwrap();
+        assert!(ensure_worktree(&root, &repo.with_extension("wt").join("ajena"), "rascal/t-3", &base).unwrap_err().contains("no es un worktree"));
+        assert!(resolve_commit(&root, "no-existe").is_err());
+    }
+
+    #[test]
+    fn review_sees_edits_additions_deletions_and_binaries() {
+        let repo = temp_repo("review");
+        let base = resolve_commit(&repo, "HEAD").unwrap();
+        let clean = review(&repo, &base).unwrap();
+        assert!(clean.files.is_empty() && clean.diff.is_empty());
+
+        fs::write(repo.join("a.txt"), "dos\n").unwrap();
+        fs::write(repo.join("nuevo.txt"), "hola\n").unwrap();
+        fs::remove_file(repo.join("del.txt")).unwrap();
+        fs::write(repo.join("bin.dat"), [0u8, 9, 9]).unwrap();
+        let r1 = review(&repo, &base).unwrap();
+        let kinds: Vec<_> = r1.files.iter().map(|f| (f.path.as_str(), f.kind)).collect();
+        assert_eq!(
+            kinds,
+            [("a.txt", ChangeKind::Modified), ("bin.dat", ChangeKind::Modified), ("del.txt", ChangeKind::Deleted), ("nuevo.txt", ChangeKind::Untracked)]
+        );
+        assert!(r1.files.iter().find(|f| f.path == "bin.dat").unwrap().binary);
+        assert!(r1.diff.contains("+++ nuevo.txt (archivo nuevo)\nhola"));
+        assert_ne!(r1.fingerprint, clean.fingerprint);
+
+        // Cambiar solo el contenido de un archivo nuevo cambia la huella.
+        fs::write(repo.join("nuevo.txt"), "adiós\n").unwrap();
+        let r2 = review(&repo, &base).unwrap();
+        assert_ne!(r1.fingerprint, r2.fingerprint);
+        // Sin cambios, la huella es estable.
+        assert_eq!(review(&repo, &base).unwrap().fingerprint, r2.fingerprint);
+        // Revisar no prepara nada en el índice.
+        assert!(git(&repo, &["diff", "--cached", "--name-only"]).unwrap().trim().is_empty());
+    }
+}
