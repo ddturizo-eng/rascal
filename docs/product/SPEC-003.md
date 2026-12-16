@@ -26,3 +26,39 @@ Git local, [ADR-003](ADR-003.md) y [SPEC-001](SPEC-001.md). [Manual de Git workt
 - Repetir la creación tras una interrupción y comprobar que no haya ramas ni worktrees duplicados.
 - Editar un archivo sin staging, añadir otro, borrar uno y cambiar un binario. Verificar que la revisión los identifica y que la huella cambia.
 - Cerrar una tarea y verificar que su worktree sigue accesible para integrarla.
+
+## Implementación en Rust (16/12/2026)
+
+La capa de intentos de la app Tauri cumple este SPEC y la parte de bloqueo de SPEC-002.
+
+| Pieza | Implementación |
+| --- | --- |
+| Git | `crates/rascal-core/src/git.rs`: Git CLI con hooks desactivados (`core.hooksPath` a `NUL`) y timeout de 30 s. `ensure_worktree` crea el worktree y la rama, o reutiliza uno existente con la misma rama (reintento sin duplicar). Rechaza carpeta ajena, rama existente sin worktree, otra rama o worktree `prunable`. `review` devuelve archivos (`A/M/D/T` y nuevos sin rastrear), diff y huella SHA-256 sin tocar el índice. Rechaza enlaces y entradas especiales; límite de 16 MiB |
+| Registro | `crates/rascal-core/src/attempt.rs`: SQLite (`rusqlite`, esquema versionado con `PRAGMA user_version`) en `<datos de la app>/rascal.sqlite`. Estados `creating → ready → active ⇄ stopped`, más `blocked` y `failed`. Nombre `<tarea>-<n>` o `intento-<n>`, rama `rascal/<nombre>` y worktree en `%USERPROFILE%\.rascal\worktrees\<proyecto>\<nombre>` |
+| Bloqueo | `begin_session` escribe `active` antes de lanzar el agente. `end_session` pasa a `stopped` solo si `shutdown` confirmó; si no, `blocked`. Un intento `active` o `blocked` no admite otra sesión |
+| Recuperación | Al arrancar, `reconcile_all` termina lo que liste el registro de procesos de cada intento `active` o `blocked`: queda `stopped` si no queda nada vivo, si no sigue `blocked`. Un `creating` interrumpido se completa o pasa a `failed`. Los registros por proyecto de la versión anterior también se reconcilian y se borran |
+| Conversación | El id del hilo de Codex se guarda en el intento: **Reanudar** funciona también después de reiniciar Rascal |
+| Panel | Barra con intento, rama, base y estado. Botones **Nuevo intento** (tarea y base opcionales), **Nueva conversación** (mismo worktree) y **Reanudar**. **Cambios** lista los archivos con su huella |
+
+Verificación:
+
+| Prueba | Estado |
+| --- | --- |
+| `cargo test -p rascal-core`: 47 tests, 9 nuevos (worktree creado, reutilizado y orígenes ajenos rechazados; sin mover cambios locales del checkout principal; revisión con editado, nuevo, borrado y binario; huella estable y sensible al contenido de archivos nuevos; nombres; base inexistente; ciclo de bloqueo; `reconcile` termina un proceso anotado; caída durante la creación; reapertura de la base) | ✅ |
+| App real, proyecto descartable: intento `LAB-1-1` creado, Codex en el worktree, turno que editó `hello.txt` y creó `notes.md`. La revisión mostró `modified` y `untracked`; el repo principal quedó sin cambios | ✅ |
+| App terminada a la fuerza con la sesión abierta: al relanzar, el intento quedó `stopped` ("Sesión anterior recuperada: no quedan procesos"), el registro se borró y **Reanudar** reanudó el mismo hilo | ✅ |
+| Cancelar con la sesión abierta: detención confirmada y conversación reanudada con contexto (recordó la palabra) | ✅ |
+| Segundo intento `LAB-1-2` desde `main`; el primero quedó `stopped` | ✅ |
+
+Hallazgos:
+
+1. **Modelo de Codex no disponible.** `~/.codex/config.toml` pedía `gpt-6.1-sol` y la cuenta no lo admite: el turno falla con un mensaje claro. `RASCAL_CODEX_MODEL` fija el modelo para Rascal sin tocar la configuración global; `model/list` del App Server devuelve los disponibles.
+2. **Un hilo reanudado conserva su modelo.** `-c model=…` solo afecta a hilos nuevos: un hilo creado con un modelo no disponible sigue fallando al reanudarlo, y hay que abrir una conversación nueva.
+3. **`core.autocrlf=true` en la configuración global** cambia los finales de línea del checkout del worktree. No afecta a la huella, porque Git compara contra la base con sus filtros, pero los tests fijan `core.autocrlf=false` en su repo.
+
+Pendiente:
+
+- Elegir en el panel un intento anterior, no solo el último (ya existe `attempt_list`).
+- Visor de diff (CodeMirror merge, ADR-007) y check obligatorio sobre la huella (SPEC-004).
+- Comprobar `model/list` al abrir la sesión y avisar si el modelo configurado no está disponible.
+- Adaptador de Claude en el panel con el mismo intento (MEJORAS §1).
