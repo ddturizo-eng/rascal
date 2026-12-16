@@ -31,6 +31,35 @@ export interface Approval {
   outsideSandbox: boolean;
 }
 
+/** Espejo de `rascal_core::attempt::Attempt`. */
+export interface Attempt {
+  id: number;
+  project: string;
+  name: string;
+  task: string | null;
+  agent: string;
+  repo: string;
+  baseRef: string;
+  baseCommit: string;
+  branch: string;
+  worktree: string;
+  state: "creating" | "ready" | "active" | "stopped" | "blocked" | "failed";
+  sessionRef: string | null;
+  note: string | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+/** Espejo de `rascal_core::git::Review`. */
+export interface Review {
+  base: string;
+  files: { path: string; kind: "added" | "modified" | "deleted" | "other" | "untracked"; sha256: string | null; binary: boolean; size: number }[];
+  diff: string;
+  fingerprint: string;
+}
+
+export type StartMode = "resume" | "newThread" | "newAttempt";
+
 export interface SessionView {
   project: string;
   rev: number;
@@ -39,6 +68,7 @@ export interface SessionView {
   approvals: Approval[];
   usagePercent: number | null;
   canResume: boolean;
+  attempt: Attempt | null;
 }
 
 type AgentEvent =
@@ -49,7 +79,8 @@ interface AgentsState {
   sessions: Record<string, SessionView>;
   /** Último error de una acción, por proyecto. */
   errors: Record<string, string | undefined>;
-  start: (project: string, resume: boolean) => Promise<void>;
+  start: (project: string, mode: StartMode, task?: string, base?: string) => Promise<void>;
+  review: (project: string) => Promise<Review | null>;
   send: (project: string, text: string) => Promise<boolean>;
   decide: (project: string, requestId: string, decision: string) => Promise<void>;
   cancel: (project: string) => Promise<void>;
@@ -96,7 +127,15 @@ export const useAgents = create<AgentsState>((set) => {
   return {
     sessions: {},
     errors: {},
-    start: async (project, resume) => void (await run(project, () => invoke("agent_start", { project, resume }))),
+    start: async (project, mode, task, base) =>
+      void (await run(project, () => invoke("agent_start", { project, mode, task: task ?? null, base: base ?? null }))),
+    review: async (project) => {
+      let result: Review | null = null;
+      await run(project, async () => {
+        result = await invoke<Review>("attempt_review", { project });
+      });
+      return result;
+    },
     send: (project, text) => run(project, () => invoke("agent_send", { project, text })),
     decide: async (project, requestId, decision) =>
       void (await run(project, () => invoke("agent_decide", { project, requestId, decision }))),

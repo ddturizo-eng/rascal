@@ -7,14 +7,20 @@
 //! Detenerse solo cuenta como confirmado cuando `shutdown` lo confirma (Job vacío y ningún
 //! proceso escapado vivo). Si no, queda el registro en disco y el proyecto se bloquea hasta
 //! que `ledger::reconcile` confirme que no queda nada.
+//!
+//! Cada sesión trabaja en un intento (`rascal_core::attempt`): un worktree y una rama propios,
+//! con el bloqueo escrito en SQLite antes de lanzar Codex. El id del hilo se guarda en el
+//! intento, así "Reanudar" funciona también después de reiniciar Rascal.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::Duration;
 
+use rascal_core::attempt::{Attempt, AttemptState, Attempts, NewAttempt};
 use rascal_core::codex::{AppServer, AppServerSpec, ApprovalRequest, Decision, Incoming};
+use rascal_core::git::Review;
 use serde::Serialize;
 use serde_json::Value;
 use tauri::ipc::Channel;
@@ -84,6 +90,8 @@ pub struct SessionView {
     pub usage_percent: Option<f64>,
     /// Hay una conversación cerrada que se puede reanudar.
     pub can_resume: bool,
+    /// Intento en el que trabaja (o trabajó) la sesión: worktree, rama y estado.
+    pub attempt: Option<Attempt>,
 }
 
 #[derive(Clone, Serialize)]
@@ -100,15 +108,25 @@ struct Session {
     view: SessionView,
     server: Option<Arc<AppServer>>,
     thread: Option<String>,
-    /// Hilo de la última sesión cerrada. Codex lo guarda en disco: cancelar lo reanuda.
-    last_thread: Option<String>,
     pending: HashMap<String, ApprovalRequest>,
+}
+
+/// Cómo abrir la sesión.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    /// Mismo intento y misma conversación, si existe.
+    Resume,
+    /// Mismo intento (mismo worktree), conversación nueva.
+    NewThread,
+    /// Intento nuevo: worktree y rama nuevos desde la base.
+    NewAttempt,
 }
 
 #[derive(Default)]
 pub struct Agents {
     sessions: Mutex<HashMap<String, Session>>,
     sink: Arc<Mutex<Option<Channel<AgentEvent>>>>,
+    attempts: OnceLock<Arc<Attempts>>,
 }
 
 impl Agents {
@@ -143,6 +161,15 @@ impl Agents {
         self.emit(AgentEvent::Delta { project: project.into(), rev, item_id: item_id.into(), delta: delta.into() });
     }
 
+    fn attempts(&self) -> Result<Arc<Attempts>, String> {
+        self.attempts.get().cloned().ok_or_else(|| "el registro de intentos no está disponible".to_string())
+    }
+
+    /// Pone el intento en la vista y recalcula si hay conversación para reanudar.
+    fn show_attempt(&self, project: &str, attempt: Attempt) {
+        self.update(project, |s| set_attempt(s, attempt));
+    }
+
     fn server(&self, project: &str) -> Result<(Arc<AppServer>, String), String> {
         let sessions = self.sessions.lock().unwrap();
         let s = sessions.get(project).ok_or("no hay sesión")?;
@@ -171,9 +198,16 @@ impl Agents {
             let _ = server.request_timeout("turn/interrupt", serde_json::json!({ "threadId": thread, "turnId": turn }), Duration::from_secs(3));
         }
         let result = server.shutdown(SHUTDOWN_GRACE);
+        let attempt_id = self.sessions.lock().unwrap().get(project).and_then(|s| s.view.attempt.as_ref().map(|a| a.id));
+        let attempt = match (self.attempts(), attempt_id) {
+            (Ok(store), Some(id)) => store.end_session(id, result.confirmed).ok(),
+            _ => None,
+        };
         self.update(project, |s| {
-            s.last_thread = s.thread.take().or(s.last_thread.take());
-            s.view.can_resume = s.last_thread.is_some();
+            s.thread = None;
+            if let Some(a) = attempt {
+                set_attempt(s, a);
+            }
             s.pending.clear();
             s.view.approvals.clear();
             // El servidor ya no dirá cómo terminaron: lo que seguía en curso quedó detenido.
@@ -182,7 +216,7 @@ impl Agents {
             }
             s.view.state = AgentState::Stopped { confirmed: result.confirmed, strays: result.strays };
             if !result.confirmed {
-                s.push(notice("No se pudo confirmar que no quede ningún proceso. El proyecto queda bloqueado hasta confirmarlo."));
+                s.push(notice("No se pudo confirmar que no quede ningún proceso. El intento queda bloqueado hasta confirmarlo."));
             }
         });
     }
@@ -191,10 +225,18 @@ impl Agents {
 impl Session {
     fn new(project: &str) -> Self {
         Session {
-            view: SessionView { project: project.into(), rev: 0, state: AgentState::Closed, items: Vec::new(), approvals: Vec::new(), usage_percent: None, can_resume: false },
+            view: SessionView {
+                project: project.into(),
+                rev: 0,
+                state: AgentState::Closed,
+                items: Vec::new(),
+                approvals: Vec::new(),
+                usage_percent: None,
+                can_resume: false,
+                attempt: None,
+            },
             server: None,
             thread: None,
-            last_thread: None,
             pending: HashMap::new(),
         }
     }
@@ -216,6 +258,11 @@ impl Session {
             None => self.push(item),
         }
     }
+}
+
+fn set_attempt(s: &mut Session, a: Attempt) {
+    s.view.can_resume = a.session_ref.is_some() && !a.state.locked() && s.server.is_none();
+    s.view.attempt = Some(a);
 }
 
 fn notice(text: &str) -> ItemView {
@@ -387,41 +434,51 @@ fn on_notification(agents: &Agents, project: &str, method: &str, params: &Value)
     }
 }
 
-fn ledger_dir(app: &AppHandle) -> Result<PathBuf, String> {
+/// Carpeta de los registros por proyecto de la versión anterior (antes de los intentos).
+fn legacy_ledger_dir(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(app.path().app_data_dir().map_err(|e| e.to_string())?.join("agents"))
 }
 
-fn ledger_path(app: &AppHandle, project: &str) -> Result<PathBuf, String> {
-    let safe: String = project.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
-    Ok(ledger_dir(app)?.join(format!("{safe}.json")))
-}
-
-/// Termina lo que quede de sesiones anteriores. `Err` con el motivo si no se pudo confirmar.
-fn reconcile(app: &AppHandle, project: &str) -> Result<(), String> {
+/// Al arrancar Rascal: abre el registro de intentos, reconcilia lo que dejó la ejecución
+/// anterior y muestra el último intento de cada proyecto.
+pub fn init(app: &AppHandle) {
+    let agents = app.state::<Agents>();
+    // Registros de la versión anterior, uno por proyecto: se terminan y se borran.
     #[cfg(windows)]
-    {
-        let r = rascal_core::ledger::reconcile(&ledger_path(app, project)?)?;
-        if !r.confirmed {
-            return Err("quedan procesos de una sesión anterior que no se pudieron terminar".into());
+    if let Ok(entries) = legacy_ledger_dir(app).and_then(|d| std::fs::read_dir(d).map_err(|e| e.to_string())) {
+        for entry in entries.flatten() {
+            if entry.path().extension().and_then(|e| e.to_str()) == Some("json") {
+                let _ = rascal_core::ledger::reconcile(&entry.path());
+            }
         }
     }
-    let _ = (app, project);
-    Ok(())
-}
-
-/// Al arrancar Rascal: reconcilia los registros que dejó una ejecución anterior.
-pub fn reconcile_all(app: &AppHandle) {
-    let Ok(dir) = ledger_dir(app) else { return };
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
-    let agents = app.state::<Agents>();
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.extension().and_then(|e| e.to_str()) != Some("json") {
-            continue;
+    let _ = legacy_ledger_dir;
+    let store = match app.path().app_data_dir() {
+        Ok(dir) => Attempts::open(&dir.join("rascal.sqlite"), dir.join("attempts"), rascal_core::attempt::default_worktrees_root()),
+        Err(e) => Err(e.to_string()),
+    };
+    let store = match store {
+        Ok(s) => Arc::new(s),
+        Err(e) => {
+            eprintln!("intentos: {e}");
+            return;
         }
-        let Some(project) = path.file_stem().and_then(|s| s.to_str()).map(str::to_string) else { continue };
-        if let Err(reason) = reconcile(app, &project) {
-            agents.update(&project, |s| s.view.state = AgentState::Blocked { reason });
+    };
+    let _ = agents.attempts.set(store.clone());
+    for r in store.reconcile_all() {
+        eprintln!("intento {} reconciliado: {:?} {}", r.name, r.state, r.note.unwrap_or_default());
+    }
+    let Ok(projects) = crate::load_projects(app) else { return };
+    for p in projects {
+        if let Some(latest) = store.list(&p.id).ok().and_then(|l| l.into_iter().next()) {
+            let blocked = latest.state == AttemptState::Blocked;
+            let reason = latest.note.clone().unwrap_or_default();
+            agents.update(&p.id, |s| {
+                set_attempt(s, latest);
+                if blocked {
+                    s.view.state = AgentState::Blocked { reason };
+                }
+            });
         }
     }
 }
@@ -444,24 +501,32 @@ pub fn agent_list(agents: State<'_, Agents>) -> Vec<SessionView> {
     agents.sessions.lock().unwrap().values().map(|s| s.view.clone()).collect()
 }
 
-/// Abre la sesión de Codex del proyecto. Tarda unos segundos: corre fuera del hilo principal.
+/// Abre la sesión. `mode`: `resume` (mismo intento y conversación), `newThread` (mismo
+/// intento, conversación nueva) o `newAttempt` (worktree y rama nuevos desde `base`).
+/// Tarda unos segundos: corre fuera del hilo principal.
 #[tauri::command(async)]
-/// Abre la sesión. Con `resume`, sigue la última conversación cerrada; si no, empieza otra.
-pub fn agent_start(app: AppHandle, agents: State<'_, Agents>, project: String, resume: bool) -> Result<(), String> {
-    let thread = if resume { agents.sessions.lock().unwrap().get(&project).and_then(|s| s.last_thread.clone()) } else { None };
-    if !resume {
-        agents.update(&project, |s| {
-            s.last_thread = None;
-            s.view.can_resume = false;
-            s.view.items.clear();
-        });
+pub fn agent_start(app: AppHandle, agents: State<'_, Agents>, project: String, mode: String, task: Option<String>, base: Option<String>) -> Result<(), String> {
+    let mode = match mode.as_str() {
+        "resume" => Mode::Resume,
+        "newThread" => Mode::NewThread,
+        "newAttempt" => Mode::NewAttempt,
+        other => return Err(format!("modo desconocido: {other}")),
+    };
+    if mode != Mode::Resume {
+        agents.update(&project, |s| s.view.items.clear());
     }
-    open_session(&app, &agents, &project, thread)
+    open_session(&app, &agents, &project, mode, task, base)
 }
 
-/// Abre el App Server del proyecto. Con `resume`, reanuda ese hilo en lugar de crear uno;
-/// si no se puede, abre uno nuevo y lo avisa.
-fn open_session(app: &AppHandle, agents: &Agents, project: &str, resume: Option<String>) -> Result<(), String> {
+fn project_root(app: &AppHandle, project: &str) -> Result<PathBuf, String> {
+    let projects = crate::load_projects(app)?;
+    Ok(PathBuf::from(&projects.iter().find(|p| p.id == project).ok_or_else(|| format!("proyecto {project} no existe"))?.root))
+}
+
+/// Elige el intento (el último del proyecto o uno nuevo), lo reserva y abre el App Server en
+/// su worktree. Con `Mode::Resume`, reanuda el hilo guardado; si no se puede, abre uno nuevo
+/// y lo avisa.
+fn open_session(app: &AppHandle, agents: &Agents, project: &str, mode: Mode, task: Option<String>, base: Option<String>) -> Result<(), String> {
     let project = project.to_string();
     {
         let mut sessions = agents.sessions.lock().unwrap();
@@ -470,24 +535,71 @@ fn open_session(app: &AppHandle, agents: &Agents, project: &str, resume: Option<
             return Err("la sesión ya está activa".into());
         }
     }
-    let projects = crate::load_projects(app)?;
-    let root = PathBuf::from(&projects.iter().find(|p| p.id == project).ok_or_else(|| format!("proyecto {project} no existe"))?.root);
+    let store = agents.attempts()?;
     agents.update(&project, |s| s.view.state = AgentState::Starting);
-
-    if let Err(reason) = reconcile(app, &project) {
-        agents.update(&project, |s| s.view.state = AgentState::Blocked { reason: reason.clone() });
-        return Err(reason);
-    }
     let fail = |error: String| {
         agents.update(&project, |s| s.view.state = AgentState::Failed { error: error.clone() });
         Err(error)
     };
-    let mut spec = AppServerSpec::new(&root);
-    spec.ledger = Some(ledger_path(app, &project)?);
+
+    // 1. El intento: el último del proyecto, o uno nuevo.
+    let latest = store.list(&project)?.into_iter().find(|a| !matches!(a.state, AttemptState::Failed | AttemptState::Creating));
+    let attempt = match (mode, latest) {
+        (Mode::NewAttempt, _) | (_, None) => {
+            let repo = match project_root(app, &project) {
+                Ok(r) => r,
+                Err(e) => return fail(e),
+            };
+            let new = NewAttempt { project: project.clone(), repo, task: task.filter(|t| !t.trim().is_empty()), agent: "codex".into(), base_ref: base.unwrap_or_default() };
+            match store.create(new) {
+                Ok(a) => {
+                    agents.update(&project, |s| s.push(notice(&format!("Intento {} creado en la rama {} desde {} ({}).", a.name, a.branch, a.base_ref, &a.base_commit[..7]))));
+                    a
+                }
+                Err(e) => return fail(format!("no se pudo crear el intento: {e}")),
+            }
+        }
+        (_, Some(a)) => a,
+    };
+
+    // 2. Desbloquear si una sesión anterior quedó sin confirmar.
+    if attempt.state == AttemptState::Blocked {
+        let r = store.reconcile(attempt.id)?;
+        if r.state == AttemptState::Blocked {
+            let reason = r.note.unwrap_or_else(|| "detención sin confirmar".into());
+            agents.update(&project, |s| s.view.state = AgentState::Blocked { reason: reason.clone() });
+            if let Ok(a) = store.get(attempt.id) {
+                agents.show_attempt(&project, a);
+            }
+            return Err(reason);
+        }
+    }
+
+    // 3. Reservar el worktree antes de lanzar nada (SPEC-002).
+    let attempt = match store.begin_session(attempt.id) {
+        Ok(a) => a,
+        Err(e) => {
+            if let Ok(a) = store.get(attempt.id) {
+                agents.show_attempt(&project, a);
+            }
+            return fail(e);
+        }
+    };
+    agents.show_attempt(&project, attempt.clone());
+    let cwd = attempt.worktree.clone();
+
+    let mut spec = AppServerSpec::new(&cwd);
+    spec.ledger = Some(store.ledger_path(attempt.id));
     let server = match AppServer::spawn(&spec) {
         Ok(s) => Arc::new(s),
-        Err(e) => return fail(format!("no se pudo iniciar Codex: {e}")),
+        Err(e) => {
+            if let Ok(a) = store.end_session(attempt.id, true) {
+                agents.show_attempt(&project, a);
+            }
+            return fail(format!("no se pudo iniciar Codex: {e}"));
+        }
     };
+    let resume = if mode == Mode::Resume { attempt.session_ref.clone() } else { None };
     let mut resumed = None;
     let ready = (|| -> Result<String, String> {
         server.initialize("rascal")?;
@@ -502,7 +614,7 @@ fn open_session(app: &AppHandle, agents: &Agents, project: &str, resume: Option<
             }
         }
         if let Some(id) = &resume {
-            match server.thread_resume(id, &root) {
+            match server.thread_resume(id, &cwd) {
                 Ok(t) => {
                     resumed = Some(true);
                     return Ok(t);
@@ -513,25 +625,30 @@ fn open_session(app: &AppHandle, agents: &Agents, project: &str, resume: Option<
                 }
             }
         }
-        // Hilo guardado (no efímero) para poder reanudarlo tras cancelar.
-        server.thread_start_with(&root, false)
+        // Hilo guardado (no efímero) para poder reanudarlo tras cancelar o reiniciar.
+        server.thread_start_with(&cwd, false)
     })();
     let thread = match ready {
         Ok(t) => t,
         Err(e) => {
-            let _ = server.shutdown(SHUTDOWN_GRACE);
+            let s = server.shutdown(SHUTDOWN_GRACE);
+            if let Ok(a) = store.end_session(attempt.id, s.confirmed) {
+                agents.show_attempt(&project, a);
+            }
             return fail(e);
         }
     };
+    let _ = store.set_session_ref(attempt.id, Some(&thread));
+    let attempt = store.get(attempt.id).unwrap_or(attempt);
     agents.update(&project, |s| {
         s.server = Some(server.clone());
         s.thread = Some(thread);
+        set_attempt(s, attempt.clone());
         s.view.state = AgentState::Idle;
-        s.view.can_resume = false;
         s.push(notice(&match resumed {
-            Some(true) => "Codex reanudó la conversación: conserva el contexto.".to_string(),
+            Some(true) => format!("Codex reanudó la conversación del intento {}: conserva el contexto.", attempt.name),
             Some(false) => "No se pudo reanudar la conversación: Codex empieza sin el contexto anterior.".to_string(),
-            None => format!("Sesión de Codex abierta en {}", root.display()),
+            None => format!("Sesión de Codex abierta en el intento {} ({}).", attempt.name, attempt.worktree.display()),
         }));
     });
     let app2 = app.clone();
@@ -540,7 +657,7 @@ fn open_session(app: &AppHandle, agents: &Agents, project: &str, resume: Option<
 }
 
 #[tauri::command(async)]
-pub fn agent_send(app: AppHandle, agents: State<'_, Agents>, project: String, text: String) -> Result<(), String> {
+pub fn agent_send(agents: State<'_, Agents>, project: String, text: String) -> Result<(), String> {
     let text = text.trim();
     if text.is_empty() {
         return Err("mensaje vacío".into());
@@ -549,9 +666,8 @@ pub fn agent_send(app: AppHandle, agents: State<'_, Agents>, project: String, te
         return Err("hay un turno en curso".into());
     }
     let (server, thread) = agents.server(&project)?;
-    let projects = crate::load_projects(&app)?;
-    let root = PathBuf::from(&projects.iter().find(|p| p.id == project).ok_or("proyecto inexistente")?.root);
-    let turn = server.turn_start(&thread, &root, text)?;
+    let cwd = agents.sessions.lock().unwrap().get(&project).and_then(|s| s.view.attempt.as_ref().map(|a| a.worktree.clone())).ok_or("la sesión no tiene intento")?;
+    let turn = server.turn_start(&thread, &cwd, text)?;
     agents.update(&project, |s| {
         if !matches!(s.view.state, AgentState::Running { .. }) {
             s.view.state = AgentState::Running { turn };
@@ -590,11 +706,23 @@ pub fn agent_cancel(app: AppHandle, agents: State<'_, Agents>, project: String) 
     if !confirmed {
         return Err("no se pudo confirmar la detención".into());
     }
-    let thread = agents.sessions.lock().unwrap().get(&project).and_then(|s| s.last_thread.clone());
-    open_session(&app, &agents, &project, thread)
+    open_session(&app, &agents, &project, Mode::Resume, None, None)
 }
 
 #[tauri::command(async)]
 pub fn agent_stop(agents: State<'_, Agents>, project: String) {
     agents.stop(&project);
+}
+
+/// Intentos del proyecto, del más reciente al más antiguo.
+#[tauri::command]
+pub fn attempt_list(agents: State<'_, Agents>, project: String) -> Result<Vec<Attempt>, String> {
+    agents.attempts()?.list(&project)
+}
+
+/// Cambios del intento de la sesión frente a su commit base, con la huella del estado revisable.
+#[tauri::command(async)]
+pub fn attempt_review(agents: State<'_, Agents>, project: String) -> Result<Review, String> {
+    let id = agents.sessions.lock().unwrap().get(&project).and_then(|s| s.view.attempt.as_ref().map(|a| a.id)).ok_or("no hay intento en este proyecto")?;
+    agents.attempts()?.review(id)
 }

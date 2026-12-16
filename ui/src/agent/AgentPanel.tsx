@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Play, Plus, Power, SendHorizontal, ShieldAlert, Square, TerminalSquare, FilePen } from "lucide-react";
+import { FileDiff, FilePen, GitBranch, Play, Plus, Power, SendHorizontal, ShieldAlert, Sparkles, Square, TerminalSquare } from "lucide-react";
 import { listProjects, type Project } from "../projects";
-import { isOpen, stateLabel, useAgents, type AgentState, type Approval, type Item } from "./store";
+import { isOpen, stateLabel, useAgents, type AgentState, type Approval, type Attempt, type Item, type Review } from "./store";
 
 const PROJECT_KEY = "rascal.agent.project";
 
@@ -86,6 +86,86 @@ function ApprovalCard({ approval, onDecide }: { approval: Approval; onDecide: (d
   );
 }
 
+const ATTEMPT_STATE: Record<Attempt["state"], string> = {
+  creating: "creando",
+  ready: "listo",
+  active: "en uso",
+  stopped: "libre",
+  blocked: "bloqueado",
+  failed: "error",
+};
+
+const CHANGE_MARK: Record<Review["files"][number]["kind"], string> = {
+  added: "A",
+  modified: "M",
+  deleted: "D",
+  other: "T",
+  untracked: "N",
+};
+
+/** Barra del intento: rama, base y estado del worktree, con la lista de cambios a pedido. */
+function AttemptBar({ attempt, review, onReview }: { attempt: Attempt; review: Review | null; onReview: () => void }) {
+  return (
+    <div className="ag-attempt">
+      <div className="ag-attempt-row" title={attempt.worktree}>
+        <GitBranch size={12} />
+        <b>{attempt.name}</b>
+        <code>{attempt.branch}</code>
+        <span className="ag-attempt-base">
+          desde {attempt.baseRef} · {attempt.baseCommit.slice(0, 7)}
+        </span>
+        <span className={`ag-attempt-state s-${attempt.state}`}>{ATTEMPT_STATE[attempt.state]}</span>
+        <span className="spacer" />
+        <button className="tb-btn" onClick={onReview} title="Archivos cambiados frente a la base, con la huella del estado revisable">
+          <FileDiff size={12} /> Cambios
+        </button>
+      </div>
+      {review && (
+        <div className="ag-review">
+          {review.files.length === 0 ? (
+            <div className="ag-notice">Sin cambios frente a la base.</div>
+          ) : (
+            review.files.map((f) => (
+              <div key={f.path} className={`ag-review-file k-${f.kind}`}>
+                <span className="mark">{CHANGE_MARK[f.kind]}</span>
+                <code>{f.path}</code>
+                {f.binary && <span className="ag-attempt-base">binario</span>}
+              </div>
+            ))
+          )}
+          <div className="ag-attempt-base" title={review.fingerprint}>
+            huella {review.fingerprint.slice(0, 12)}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Formulario breve para un intento nuevo: tarea y base opcionales. */
+function NewAttemptForm({ onCreate, onClose }: { onCreate: (task: string, base: string) => void; onClose: () => void }) {
+  const [task, setTask] = useState("");
+  const [base, setBase] = useState("");
+  return (
+    <form
+      className="ag-new"
+      onSubmit={(e) => {
+        e.preventDefault();
+        onCreate(task.trim(), base.trim());
+      }}
+    >
+      <input autoFocus placeholder="Tarea (opcional, p. ej. AVE-124)" value={task} onChange={(e) => setTask(e.target.value)} />
+      <input placeholder="Base (HEAD)" value={base} onChange={(e) => setBase(e.target.value)} />
+      <button className="tb-btn primary" type="submit">
+        <Sparkles size={12} /> Crear y abrir
+      </button>
+      <button className="tb-btn" type="button" onClick={onClose}>
+        Cerrar
+      </button>
+    </form>
+  );
+}
+
 export function AgentPanel() {
   const [projects, setProjects] = useState<Project[]>([]);
   const [project, setProject] = useState<string | null>(() => {
@@ -98,7 +178,19 @@ export function AgentPanel() {
   const [draft, setDraft] = useState("");
   const session = useAgents((s) => (project ? s.sessions[project] : undefined));
   const error = useAgents((s) => (project ? s.errors[project] : undefined));
-  const { start, send, decide, cancel, stop } = useAgents.getState();
+  const { start, send, decide, cancel, stop, review: loadReview } = useAgents.getState();
+  const [creating, setCreating] = useState(false);
+  const [review, setReview] = useState<Review | null>(null);
+  const attempt = session?.attempt ?? null;
+
+  // La lista de cambios es de un intento concreto: se descarta al cambiar de intento o proyecto.
+  useEffect(() => setReview(null), [attempt?.id, project]);
+
+  const toggleReview = async () => {
+    if (!project) return;
+    if (review) return setReview(null);
+    setReview(await loadReview(project));
+  };
   const listRef = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
 
@@ -171,15 +263,19 @@ export function AgentPanel() {
         )}
         {canStart ? (
           <>
-            {session?.canResume && state?.state !== "blocked" && (
-              <button className="tb-btn" title="Empieza una conversación sin el contexto anterior" onClick={() => project && void start(project, false)}>
-                <Plus size={12} /> Nueva
+            <button className="tb-btn" disabled={!project} title="Worktree y rama nuevos desde una base" onClick={() => setCreating((c) => !c)}>
+              <GitBranch size={12} /> Nuevo intento
+            </button>
+            {attempt && session?.canResume && state?.state !== "blocked" && (
+              <button className="tb-btn" title="Mismo worktree, conversación sin el contexto anterior" onClick={() => project && void start(project, "newThread")}>
+                <Plus size={12} /> Nueva conversación
               </button>
             )}
-            <button className="tb-btn" disabled={!project} onClick={() => project && void start(project, !!session?.canResume)}>
-              <Play size={12} />{" "}
-              {state?.state === "blocked" ? "Reintentar" : session?.canResume ? "Reanudar" : "Abrir sesión"}
-            </button>
+            {attempt && (
+              <button className="tb-btn" disabled={!project} onClick={() => project && void start(project, session?.canResume ? "resume" : "newThread")}>
+                <Play size={12} /> {state?.state === "blocked" ? "Reintentar" : session?.canResume ? "Reanudar" : "Abrir sesión"}
+              </button>
+            )}
           </>
         ) : (
           <button className="tb-btn icon" title="Cerrar la sesión" disabled={!open} onClick={() => project && void stop(project)}>
@@ -187,6 +283,17 @@ export function AgentPanel() {
           </button>
         )}
       </div>
+
+      {creating && canStart && project && (
+        <NewAttemptForm
+          onClose={() => setCreating(false)}
+          onCreate={(task, base) => {
+            setCreating(false);
+            void start(project, "newAttempt", task || undefined, base || undefined);
+          }}
+        />
+      )}
+      {attempt && <AttemptBar attempt={attempt} review={review} onReview={() => void toggleReview()} />}
 
       <div
         className="ag-list"
@@ -200,7 +307,9 @@ export function AgentPanel() {
           <div className="svc-empty">
             {state?.state === "blocked"
               ? state.reason
-              : "Abre una sesión para trabajar con Codex en la carpeta del proyecto. Usa tu cuenta de ChatGPT."}
+              : attempt
+                ? "Abre una sesión para seguir trabajando con Codex en este intento. Usa tu cuenta de ChatGPT."
+                : "Crea un intento: Codex trabajará en un worktree y una rama propios, sin tocar tu carpeta del proyecto."}
           </div>
         )}
         {items.map((i) => (

@@ -201,6 +201,24 @@ html:not([data-bg="mica"]) .titlebar .status { display: none; }
 .tb-btn:disabled { opacity: 0.4; cursor: default; }
 .tb-btn.primary { background: var(--s-accent); color: var(--s-text-on-accent); }
 .tb-btn.primary:hover { background: var(--s-accent); color: var(--s-text-on-accent); filter: brightness(1.08); }
+.ag-attempt { flex: none; display: flex; flex-direction: column; gap: 4px; padding: 5px 10px; border-bottom: 1px solid var(--s-border-subtle); }
+.ag-attempt-row { display: flex; align-items: center; gap: 8px; min-width: 0; color: var(--s-text-secondary); font: var(--s-type-meta); }
+.ag-attempt-row b { font: var(--s-type-body-strong); color: var(--s-text-primary); }
+.ag-attempt-row code { font: var(--s-type-code); padding: 1px 6px; border-radius: var(--c-kbd-radius); background: var(--s-fill-hover); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.ag-attempt-row .spacer { flex: 1; }
+.ag-attempt-base { font: var(--s-type-meta); color: var(--s-text-tertiary); white-space: nowrap; }
+.ag-attempt-state { font: var(--s-type-meta); padding: 0 6px; border-radius: 6px; background: var(--s-fill-hover); white-space: nowrap; }
+.ag-attempt-state.s-active { color: var(--s-accent); }
+.ag-attempt-state.s-blocked, .ag-attempt-state.s-failed { color: #ff8f87; }
+.ag-review { display: flex; flex-direction: column; gap: 2px; max-height: 160px; overflow: auto; padding: 4px 0 2px; user-select: text; }
+.ag-review-file { display: flex; align-items: center; gap: 8px; font: var(--s-type-code); color: var(--s-text-secondary); }
+.ag-review-file .mark { width: 14px; text-align: center; font-weight: 600; color: var(--s-text-tertiary); }
+.ag-review-file.k-added .mark, .ag-review-file.k-untracked .mark { color: #7ed69a; }
+.ag-review-file.k-deleted .mark { color: #ff8f87; }
+.ag-review-file.k-modified .mark { color: #f7bd55; }
+.ag-new { flex: none; display: flex; gap: 6px; align-items: center; padding: 6px 10px; border-bottom: 1px solid var(--s-border-subtle); }
+.ag-new input { height: 26px; min-width: 0; flex: 1; padding: 0 8px; border: 1px solid var(--s-border-subtle); border-radius: 8px; background: var(--c-terminal-bg); color: var(--s-text-primary); font: var(--s-type-body); }
+.ag-new input:focus-visible { outline: none; box-shadow: var(--s-focus-ring); }
 .ag-list { flex: 1; min-height: 0; overflow: auto; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; user-select: text; }
 .ag-msg { white-space: pre-wrap; word-break: break-word; line-height: 1.5; }
 .ag-msg.from-user { align-self: flex-end; max-width: 85%; padding: 6px 10px; border-radius: 10px; background: var(--s-fill-hover); color: var(--s-text-primary); }

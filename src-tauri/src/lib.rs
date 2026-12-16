@@ -255,9 +255,9 @@ pub fn run() {
         .manage(rascal_core::process::Supervisor::new())
         .manage(agent::Agents::default())
         .setup(|app| {
-            // Procesos de agentes que una ejecución anterior no pudo confirmar como detenidos.
+            // Registro de intentos y procesos de agentes que una ejecución anterior no confirmó como detenidos.
             let handle = app.handle().clone();
-            std::thread::spawn(move || agent::reconcile_all(&handle));
+            std::thread::spawn(move || agent::init(&handle));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -284,6 +284,8 @@ pub fn run() {
             agent::agent_decide,
             agent::agent_cancel,
             agent::agent_stop,
+            agent::attempt_list,
+            agent::attempt_review,
             window_vibrancy
         ])
         .build(tauri::generate_context!())
