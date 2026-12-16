@@ -4,7 +4,9 @@
 pub mod job;
 #[cfg(windows)]
 pub mod ledger;
+pub mod claude;
 pub mod codex;
+pub mod contained;
 pub mod process;
 pub mod pty;
 pub mod shell;

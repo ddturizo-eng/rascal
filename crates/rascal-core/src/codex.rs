@@ -15,27 +15,25 @@
 //! El proceso se lanza sin las variables de clave de API para que use la cuenta
 //! de ChatGPT con la que Codex está autenticado.
 
-use std::collections::{HashMap, HashSet};
-use std::io::{BufRead, BufReader, Write};
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde::Serialize;
 use serde_json::{json, Value};
+
+use crate::contained::Contained;
+pub use crate::contained::Shutdown;
 
 /// Variables que harían que Codex facture por API en lugar de usar la suscripción.
 const API_KEY_VARS: &[&str] = &["OPENAI_API_KEY", "CODEX_API_KEY", "OPENAI_BASE_URL"];
 /// Tiempo por defecto para una respuesta JSON-RPC.
 pub const RPC_TIMEOUT: Duration = Duration::from_secs(20);
-/// Espera máxima para confirmar que el Job quedó vacío tras terminarlo.
-const CONFIRM_WAIT: Duration = Duration::from_secs(5);
-/// Cada cuánto se revisa el árbol de procesos en busca de descendientes fuera del Job.
-#[cfg(windows)]
-const TRACK_EVERY: Duration = Duration::from_millis(200);
 
 /// Qué App Server lanzar.
 #[derive(Debug, Clone)]
@@ -165,40 +163,13 @@ impl ApprovalRequest {
     }
 }
 
-/// Resultado de cerrar el servidor.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Shutdown {
-    /// El servidor salió solo al cerrar stdin, dentro del plazo.
-    pub exited_on_close: bool,
-    /// Quedaban procesos en el grupo y se terminó el Job.
-    pub terminated: bool,
-    /// Descendientes que estaban fuera del Job y se terminaron uno a uno.
-    pub strays: u32,
-    /// El grupo de procesos quedó vacío y no queda vivo ningún descendiente conocido.
-    pub confirmed: bool,
-}
-
 type Pending = Arc<Mutex<HashMap<u64, mpsc::Sender<Result<Value, String>>>>>;
 
 pub struct AppServer {
-    child: Mutex<Child>,
-    stdin: Mutex<Option<ChildStdin>>,
+    proc: Contained,
     pending: Pending,
     next_id: AtomicU64,
     events: Mutex<mpsc::Receiver<Incoming>>,
-    pid: u32,
-    #[cfg(windows)]
-    job: Arc<crate::job::Job>,
-    /// Descendientes vistos fuera del Job.
-    #[cfg(windows)]
-    strays: Arc<Mutex<HashSet<crate::job::ProcId>>>,
-    tracking: Arc<AtomicBool>,
-    tracker: Mutex<Option<thread::JoinHandle<()>>>,
-    #[cfg(windows)]
-    server_id: crate::job::ProcId,
-    /// Registro en disco del intento; existe mientras la detención no esté confirmada.
-    ledger: Option<PathBuf>,
 }
 
 impl AppServer {
@@ -211,7 +182,7 @@ impl AppServer {
         for c in &spec.config {
             cmd.arg("-c").arg(c);
         }
-        cmd.current_dir(&spec.cwd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        cmd.current_dir(&spec.cwd);
         for var in API_KEY_VARS {
             cmd.env_remove(var);
         }
@@ -224,17 +195,8 @@ impl AppServer {
     }
 
     /// Como [`from_command`](Self::from_command), registrando en `ledger` los procesos fuera del Job.
-    pub fn from_command_with_ledger(mut cmd: Command, ledger: Option<PathBuf>) -> Result<Self, String> {
-        cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        #[cfg(windows)]
-        let (mut child, job) = crate::job::spawn_contained(&mut cmd)?;
-        #[cfg(not(windows))]
-        let mut child = cmd.spawn().map_err(|e| format!("no se pudo iniciar {:?}: {e}", cmd.get_program()))?;
-
-        let pid = child.id();
-        let stdin = child.stdin.take();
-        let stdout = child.stdout.take().ok_or("sin stdout")?;
-        let stderr = child.stderr.take().ok_or("sin stderr")?;
+    pub fn from_command_with_ledger(cmd: Command, ledger: Option<PathBuf>) -> Result<Self, String> {
+        let (proc, stdout, stderr) = Contained::spawn(cmd, ledger)?;
         let (tx, rx) = mpsc::channel();
         let pending: Pending = Arc::default();
 
@@ -269,78 +231,33 @@ impl AppServer {
             }
         });
 
-        let server = AppServer {
-            child: Mutex::new(child),
-            stdin: Mutex::new(stdin),
-            pending,
-            next_id: AtomicU64::new(1),
-            events: Mutex::new(rx),
-            pid,
-            #[cfg(windows)]
-            job: Arc::new(job),
-            #[cfg(windows)]
-            strays: Arc::default(),
-            tracking: Arc::new(AtomicBool::new(true)),
-            tracker: Mutex::new(None),
-            #[cfg(windows)]
-            server_id: crate::job::ProcId { pid, created: crate::job::creation_time(pid).unwrap_or(0) },
-            ledger,
-        };
-        #[cfg(windows)]
-        {
-            // El registro existe desde el arranque: si Rascal cae, su presencia marca el intento como incierto.
-            if let Some(path) = &server.ledger {
-                let record = crate::ledger::Record::new(server.server_id, std::iter::empty());
-                if let Err(e) = crate::ledger::write(path, &record) {
-                    let _ = server.shutdown(Duration::ZERO);
-                    return Err(e);
-                }
-            }
-            let (job, strays, tracking) = (server.job.clone(), server.strays.clone(), server.tracking.clone());
-            let (id, ledger) = (server.server_id, server.ledger.clone());
-            let tracker = thread::spawn(move || {
-                while tracking.load(Ordering::Relaxed) {
-                    if scan_strays(id, &job, &strays) {
-                        if let Some(path) = &ledger {
-                            let strays = strays.lock().unwrap();
-                            let _ = crate::ledger::write(path, &crate::ledger::Record::new(id, strays.iter().copied()));
-                        }
-                    }
-                    thread::sleep(TRACK_EVERY);
-                }
-            });
-            *server.tracker.lock().unwrap() = Some(tracker);
-        }
-        Ok(server)
+        Ok(AppServer { proc, pending, next_id: AtomicU64::new(1), events: Mutex::new(rx) })
     }
 
     /// Descendientes vistos fuera del Job hasta ahora.
     #[cfg(windows)]
     pub fn strays(&self) -> Vec<crate::job::ProcId> {
-        self.strays.lock().unwrap().iter().copied().collect()
+        self.proc.strays()
     }
 
     pub fn pid(&self) -> u32 {
-        self.pid
+        self.proc.pid()
     }
 
     /// PIDs del grupo: el servidor y todo lo que lanzó.
     #[cfg(windows)]
     pub fn job_pids(&self) -> Vec<u32> {
-        self.job.pids().unwrap_or_default()
+        self.proc.job_pids()
     }
 
     #[cfg(windows)]
     pub fn job_active(&self) -> Option<u32> {
-        self.job.active_processes().ok()
+        self.proc.job_active()
     }
 
     fn send(&self, msg: &Value) -> Result<(), String> {
-        let mut guard = self.stdin.lock().unwrap();
-        let stdin = guard.as_mut().ok_or("stdin del App Server ya está cerrado")?;
-        let mut line = serde_json::to_vec(msg).map_err(|e| e.to_string())?;
-        line.push(b'\n');
-        stdin.write_all(&line).and_then(|_| stdin.flush()).map_err(|e| format!("no se pudo escribir al App Server: {e}"))
+        let line = serde_json::to_vec(msg).map_err(|e| e.to_string())?;
+        self.proc.send_line(&line).map_err(|e| e.replace("proceso", "App Server"))
     }
 
     pub fn request(&self, method: &str, params: Value) -> Result<Value, String> {
@@ -481,112 +398,8 @@ impl AppServer {
 
     /// Cierra stdin, espera `grace` a que el servidor salga y termina lo que quede del grupo.
     pub fn shutdown(&self, grace: Duration) -> Shutdown {
-        #[cfg(windows)]
-        scan_strays(self.server_id, &self.job, &self.strays);
-        self.stdin.lock().unwrap().take();
-        let deadline = Instant::now() + grace;
-        let mut exited_on_close = false;
-        while Instant::now() < deadline {
-            if matches!(self.child.lock().unwrap().try_wait(), Ok(Some(_))) {
-                exited_on_close = true;
-                break;
-            }
-            thread::sleep(Duration::from_millis(50));
-        }
-        let (terminated, group_empty) = self.terminate_group();
-        let _ = self.child.lock().unwrap().wait();
-        self.tracking.store(false, Ordering::Relaxed);
-        if let Some(tracker) = self.tracker.lock().unwrap().take() {
-            let _ = tracker.join();
-        }
-        let (strays, strays_gone) = self.terminate_strays();
-        let confirmed = group_empty && strays_gone;
-        self.settle_ledger(confirmed);
-        Shutdown { exited_on_close, terminated, strays, confirmed }
+        self.proc.shutdown(grace)
     }
-
-    /// Detención confirmada: borra el registro. Si no, lo deja con lo que siga vivo,
-    /// para que `ledger::reconcile` lo termine (o mantenga el bloqueo) tras reiniciar.
-    #[cfg(windows)]
-    fn settle_ledger(&self, confirmed: bool) {
-        let Some(path) = &self.ledger else { return };
-        if confirmed {
-            let _ = crate::ledger::remove(path);
-        } else {
-            let strays = self.strays.lock().unwrap();
-            let _ = crate::ledger::write(path, &crate::ledger::Record::new(self.server_id, strays.iter().copied()));
-        }
-    }
-
-    /// Sin rastreo fuera de Windows todavía: el registro no se usa.
-    #[cfg(not(windows))]
-    fn settle_ledger(&self, _confirmed: bool) {
-        let _ = &self.ledger;
-    }
-
-    /// Termina los descendientes que quedaron fuera del Job (y los hijos que tengan).
-    #[cfg(windows)]
-    fn terminate_strays(&self) -> (u32, bool) {
-        let mut strays = self.strays.lock().unwrap();
-        let known: Vec<_> = strays.iter().copied().collect();
-        let (killed, survivors) = crate::job::terminate_tree(&known, CONFIRM_WAIT);
-        *strays = survivors.into_iter().collect();
-        (killed, strays.is_empty())
-    }
-
-    #[cfg(not(windows))]
-    fn terminate_strays(&self) -> (u32, bool) {
-        (0, true)
-    }
-
-    #[cfg(windows)]
-    fn terminate_group(&self) -> (bool, bool) {
-        let mut terminated = false;
-        if self.job.active_processes().map(|n| n > 0).unwrap_or(true) {
-            terminated = self.job.terminate(1).is_ok();
-        }
-        let start = Instant::now();
-        while start.elapsed() < CONFIRM_WAIT {
-            if self.job.active_processes() == Ok(0) {
-                return (terminated, true);
-            }
-            thread::sleep(Duration::from_millis(50));
-        }
-        (terminated, false)
-    }
-
-    #[cfg(not(windows))]
-    fn terminate_group(&self) -> (bool, bool) {
-        // Sin grupo de procesos todavía: solo el servidor. Falta antes del nodo Linux.
-        let _ = CONFIRM_WAIT;
-        let mut child = self.child.lock().unwrap();
-        let alive = matches!(child.try_wait(), Ok(None));
-        if alive {
-            let _ = child.kill();
-        }
-        (alive, child.wait().is_ok())
-    }
-}
-
-/// Registra los descendientes del servidor (y de los ya registrados) que no están en el Job.
-#[cfg(windows)]
-/// Devuelve `true` si el conjunto registrado cambió.
-fn scan_strays(server: crate::job::ProcId, job: &crate::job::Job, strays: &Mutex<HashSet<crate::job::ProcId>>) -> bool {
-    let known: Vec<_> = strays.lock().unwrap().iter().copied().filter(|id| crate::job::same_alive(*id)).collect();
-    let server_alive = crate::job::same_alive(server);
-    let roots: Vec<u32> = server_alive.then_some(server.pid).into_iter().chain(known.iter().map(|id| id.pid)).collect();
-    let tree: Vec<_> = roots.into_iter().flat_map(crate::job::descendants).collect();
-    // Los miembros se leen después del árbol: un proceso recién creado (conhost, por ejemplo)
-    // puede tardar un instante en aparecer en el Job.
-    let Ok(members) = job.pids() else { return false };
-    let mut strays = strays.lock().unwrap();
-    let before = strays.len();
-    strays.retain(|id| !members.contains(&id.pid));
-    let mut changed = strays.len() != before;
-    for d in tree.into_iter().filter(|d| !members.contains(&d.pid)) {
-        changed |= strays.insert(d);
-    }
-    changed
 }
 
 fn route(msg: Value, tx: &mpsc::Sender<Incoming>, pending: &Pending) {
@@ -622,6 +435,7 @@ fn route(msg: Value, tx: &mpsc::Sender<Incoming>, pending: &Pending) {
 mod tests {
     use super::*;
     use crate::job::process_alive;
+    use std::time::Instant;
 
     /// Servidor falso en Node: responde `initialize`, emite una notificación,
     /// pide una aprobación y, con `spawn`, lanza un nieto que vive 60 s. El nieto va
@@ -740,7 +554,7 @@ rl.on('close', () => { if (!process.env.FAKE_LINGER) process.exit(0); });
     #[test]
     fn closed_connection_fails_pending_requests() {
         let srv = fake(false);
-        srv.stdin.lock().unwrap().take();
+        srv.proc.close_stdin();
         assert!(srv.request("initialize", Value::Null).is_err());
         next_matching(&srv, |m| matches!(m, Incoming::Closed));
         srv.shutdown(Duration::from_secs(5));
