@@ -56,9 +56,19 @@ Hallazgos:
 2. **Un hilo reanudado conserva su modelo.** `-c model=…` solo afecta a hilos nuevos: un hilo creado con un modelo no disponible sigue fallando al reanudarlo, y hay que abrir una conversación nueva.
 3. **`core.autocrlf=true` en la configuración global** cambia los finales de línea del checkout del worktree. No afecta a la huella, porque Git compara contra la base con sus filtros, pero los tests fijan `core.autocrlf=false` en su repo.
 
+### Selector de intentos (2026-12-17)
+
+El panel muestra un selector con los intentos del proyecto (nombre, tarea, estado). Los `failed` y `creating` salen deshabilitados. Cambiar de intento solo se permite sin sesión abierta: `attempt_select` muestra el intento en la vista (limpia mensajes y aprobaciones, pasa a `closed` o a `blocked` si el intento lo está) sin lanzar nada.
+
+`agent_start` acepta `attempt`. Sin él, `open_session` usa el intento que muestra el panel y, si no sirve, el último del proyecto. Antes usaba siempre el último, así que **Cancelar** (que reabre con `Resume`) habría reanudado otro intento si el mostrado no era el más reciente. Ambos comandos rechazan un intento de otro proyecto.
+
+Verificado en la app con `ui-lab` y dos intentos: selector con los dos, cambio a A-1 y **Reanudar** abrió Codex en el worktree de A-1 (A-1 `active`, B-2 `stopped`); selector deshabilitado con la sesión abierta y `attempt_select` rechazado; tras cerrar, vuelta a B-2; intento de otro proyecto rechazado en `attempt_select` y `agent_start`.
+
+4. **Un hilo sin turnos no se puede reanudar.** Codex no escribe el rollout hasta el primer turno: `thread/resume` falla con `no rollout found for thread id …` y Rascal abre un hilo nuevo con aviso. `canResume` debería exigir al menos un turno, o guardar `session_ref` solo tras el primero.
+
 Pendiente:
 
-- Elegir en el panel un intento anterior, no solo el último (ya existe `attempt_list`).
 - Visor de diff (CodeMirror merge, ADR-007) y check obligatorio sobre la huella (SPEC-004).
 - Comprobar `model/list` al abrir la sesión y avisar si el modelo configurado no está disponible.
+- `canResume` solo con hilos que tuvieron al menos un turno (hallazgo 4).
 - Adaptador de Claude en el panel con el mismo intento (MEJORAS §1).
