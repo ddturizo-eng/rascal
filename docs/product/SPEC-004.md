@@ -99,7 +99,22 @@ Se probó en la app con `ui-lab` y `node --check long.cjs`:
 - Al arreglarlo, el check pasa, se aprueba y el intento queda `cerrado`. La evidencia queda en `closures` y no se puede reanudar, volver a ejecutar ni cerrar otra vez.
 - Con `ping -n 20`, **Cancelar** corta el proceso (no queda `ping.exe`). Mientras corre, el selector de intentos está bloqueado.
 
-**Pendiente:** el flujo automatizado de navegador con proveedor simulado (último punto de Aceptación).
+**Flujo de navegador con proveedor simulado (2026-12-17).** `pnpm e2e` (`scripts/e2e/flow.mjs`) lanza `pnpm tauri dev` y lo maneja por CDP desde la interfaz.
+
+- **Aislamiento.**
+  - `RASCAL_DATA_DIR` y `RASCAL_WORKTREES` llevan los datos, el registro de intentos y los worktrees a una carpeta temporal.
+  - `RASCAL_CLAUDE` apunta a `scripts/e2e/fake-claude.cmd`. Esa CLI habla stream-json con un guion fijo: pide permiso para escribir `saludo.txt` y lo escribe si se aprueba.
+  - No usa red ni cuentas. Del usuario solo toca dos claves de `localStorage` del webview, que restaura al terminar.
+- **Pasos.**
+  1. Crea un intento con Claude desde el formulario.
+  2. Control negativo: con la sesión cerrada, el check (`node check.cjs`, que exige `saludo.txt`) falla y **Aprobar y cerrar** queda deshabilitado.
+  3. Reabre la sesión y escribe el pedido en el compositor.
+  4. Aprueba la tarjeta "Claude pide cambiar un archivo" y comprueba el archivo en el worktree aislado y el uso simulado en la cabecera.
+  5. Cierra la sesión y abre el diff de `saludo.txt`.
+  6. El check pasa y queda vigente.
+  7. Aprueba y cierra, y comprueba en el registro que el intento está `closed` y que ya no hay **Reanudar** ni **Ejecutar check**.
+- **Resultado.** Pasa en unos 13 s con la app ya compilada. Al terminar borra la carpeta temporal y cierra la app y vite. Si falla, conserva la carpeta, una captura (`fallo.png`) y el registro de la app, y sale con código 1. `--keep` conserva la carpeta aunque pase.
+- **Requisito.** Necesita libres los puertos 1420 (vite) y 9334 (CDP): no corre a la vez que otro `pnpm tauri dev`.
 
 **Editor verificado en la app** (`ui-lab`):
 - Una comilla sin cerrar no deja guardar.
