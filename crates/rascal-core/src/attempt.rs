@@ -406,6 +406,15 @@ impl Attempts {
         }
         git::review(&a.worktree, &a.base_commit)
     }
+
+    /// Las dos versiones de un archivo del intento (base y worktree), para el visor de diff.
+    pub fn file_pair(&self, id: i64, path: &str) -> Result<git::FilePair, String> {
+        let a = self.get(id)?;
+        if matches!(a.state, AttemptState::Creating | AttemptState::Failed) {
+            return Err("el intento no tiene un worktree disponible".into());
+        }
+        git::file_pair(&a.worktree, &a.base_commit, path)
+    }
 }
 
 #[cfg(test)]

@@ -287,6 +287,7 @@ pub fn run() {
             agent::attempt_list,
             agent::attempt_select,
             agent::attempt_review,
+            agent::attempt_file,
             window_vibrancy
         ])
         .build(tauri::generate_context!())

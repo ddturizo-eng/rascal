@@ -1,9 +1,11 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { FileDiff, FilePen, GitBranch, Play, Plus, Power, SendHorizontal, ShieldAlert, Sparkles, Square, TerminalSquare } from "lucide-react";
 import { listProjects, type Project } from "../projects";
 import { isOpen, stateLabel, useAgents, type AgentState, type Approval, type Attempt, type Item, type Review } from "./store";
 
 const PROJECT_KEY = "rascal.agent.project";
+// CodeMirror solo se carga al abrir el primer diff.
+const DiffViewer = lazy(() => import("./DiffViewer").then((m) => ({ default: m.DiffViewer })));
 
 function dotClass(s: AgentState | undefined) {
   switch (s?.state) {
@@ -114,18 +116,23 @@ function AttemptBar({
   attempts,
   locked,
   review,
+  openFile,
   onReview,
   onSelect,
   onRefresh,
+  onOpenFile,
 }: {
   attempt: Attempt;
   attempts: Attempt[];
   /** Hay sesión abierta: no se cambia de intento hasta cerrarla. */
   locked: boolean;
   review: Review | null;
+  /** Archivo abierto en el visor de diff. */
+  openFile: string | null;
   onReview: () => void;
   onSelect: (id: number) => void;
   onRefresh: () => void;
+  onOpenFile: (path: string) => void;
 }) {
   // La lista puede ir por detrás de la vista (intento recién creado): el actual siempre está.
   const options = attempts.some((a) => a.id === attempt.id) ? attempts : [attempt, ...attempts];
@@ -165,11 +172,16 @@ function AttemptBar({
             <div className="ag-notice">Sin cambios frente a la base.</div>
           ) : (
             review.files.map((f) => (
-              <div key={f.path} className={`ag-review-file k-${f.kind}`}>
+              <button
+                key={f.path}
+                className={`ag-review-file k-${f.kind} ${openFile === f.path ? "on" : ""}`}
+                title="Ver el diff de este archivo"
+                onClick={() => onOpenFile(f.path)}
+              >
                 <span className="mark">{CHANGE_MARK[f.kind]}</span>
                 <code>{f.path}</code>
                 {f.binary && <span className="ag-attempt-base">binario</span>}
-              </div>
+              </button>
             ))
           )}
           <div className="ag-attempt-base" title={review.fingerprint}>
@@ -223,8 +235,12 @@ export function AgentPanel() {
   const [review, setReview] = useState<Review | null>(null);
   const attempt = session?.attempt ?? null;
 
-  // La lista de cambios es de un intento concreto: se descarta al cambiar de intento o proyecto.
-  useEffect(() => setReview(null), [attempt?.id, project]);
+  const [diffPath, setDiffPath] = useState<string | null>(null);
+  // La lista de cambios y el diff son de un intento concreto: se descartan al cambiar de intento o proyecto.
+  useEffect(() => {
+    setReview(null);
+    setDiffPath(null);
+  }, [attempt?.id, project]);
 
   // Proyecto actual, para descartar respuestas de un proyecto que ya no se muestra.
   const projectRef = useRef(project);
@@ -241,7 +257,10 @@ export function AgentPanel() {
 
   const toggleReview = async () => {
     if (!project) return;
-    if (review) return setReview(null);
+    if (review) {
+      setDiffPath(null);
+      return setReview(null);
+    }
     setReview(await loadReview(project));
   };
   const listRef = useRef<HTMLDivElement>(null);
@@ -352,13 +371,21 @@ export function AgentPanel() {
           attempts={attempts}
           locked={!canStart}
           review={review}
+          openFile={diffPath}
+          onOpenFile={(p) => setDiffPath((cur) => (cur === p ? null : p))}
           onReview={() => void toggleReview()}
           onSelect={(id) => project && void selectAttempt(project, id)}
           onRefresh={refreshAttempts}
         />
       )}
 
+      {diffPath && project && (
+        <Suspense fallback={<div className="ag-diff" />}>
+          <DiffViewer key={`${project}:${diffPath}`} project={project} path={diffPath} onClose={() => setDiffPath(null)} />
+        </Suspense>
+      )}
       <div
+        hidden={!!diffPath}
         className="ag-list"
         ref={listRef}
         onScroll={(e) => {

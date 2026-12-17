@@ -18,6 +18,8 @@ use sha2::{Digest, Sha256};
 const GIT_TIMEOUT: Duration = Duration::from_secs(30);
 /// Límite de bytes de archivos cambiados que se leen para revisar (como el prototipo).
 pub const REVIEW_LIMIT: u64 = 16 * 1024 * 1024;
+/// Límite de cada lado de un archivo que se muestra en el visor de diff.
+pub const FILE_VIEW_LIMIT: u64 = 2 * 1024 * 1024;
 
 #[cfg(windows)]
 const NULL_DEVICE: &str = "NUL";
@@ -294,6 +296,88 @@ pub fn review(worktree: &Path, base: &str) -> Result<Review, String> {
     Ok(Review { base: base.to_string(), files, diff, fingerprint: sha256_hex(&material) })
 }
 
+/// Las dos versiones de un archivo para el visor de diff: la del commit base y la del worktree.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FilePair {
+    pub path: String,
+    /// Texto en la base; `None` si el archivo no existía o es binario.
+    pub original: Option<String>,
+    /// Texto en el worktree; `None` si se borró o es binario.
+    pub modified: Option<String>,
+    /// Algún lado tiene bytes nulos: no se muestra como texto.
+    pub binary: bool,
+    /// Los lados solo difieren en los finales de línea (el texto se muestra con `\n`).
+    pub eol_only: bool,
+}
+
+/// Una ruta relativa al repo, sin `..`, raíz ni prefijos de unidad.
+fn plain_relative(path: &str) -> bool {
+    use std::path::Component;
+    !path.is_empty() && Path::new(path).components().all(|c| matches!(c, Component::Normal(_)))
+}
+
+fn view_text(bytes: Vec<u8>) -> (Option<String>, bool) {
+    if bytes.contains(&0) {
+        (None, true)
+    } else {
+        (Some(String::from_utf8_lossy(&bytes).into_owned()), false)
+    }
+}
+
+/// Lee `path` en `base` y en `worktree` para mostrarlo, con las mismas reglas que `review`:
+/// ni enlaces ni entradas especiales, nada fuera del worktree, y un límite por lado.
+pub fn file_pair(worktree: &Path, base: &str, path: &str) -> Result<FilePair, String> {
+    if !plain_relative(path) {
+        return Err(format!("ruta no válida: {path}"));
+    }
+    let too_big = || format!("{path} pasa de {} MiB: no se muestra en el visor", FILE_VIEW_LIMIT / 1024 / 1024);
+
+    // Base: `ls-tree` dice si existe y qué es, sin confundir "no existe" con un fallo de Git.
+    let entry = git(worktree, &["ls-tree", "-z", "-l", base, "--", path])?;
+    let original = match entry.split('\0').find(|e| !e.is_empty()) {
+        None => None,
+        Some(e) => {
+            // `<modo> <tipo> <objeto> <tamaño>\t<ruta>`
+            let meta: Vec<&str> = e.split('\t').next().unwrap_or("").split_whitespace().collect();
+            if meta.len() != 4 || meta[1] != "blob" || meta[0] == "120000" {
+                return Err(format!("{path} es un enlace o una entrada especial en la base"));
+            }
+            if meta[3].parse::<u64>().unwrap_or(u64::MAX) > FILE_VIEW_LIMIT {
+                return Err(too_big());
+            }
+            Some(git_bytes(worktree, &["cat-file", "blob", meta[2]])?)
+        }
+    };
+
+    let full = worktree.join(path);
+    let modified = match std::fs::symlink_metadata(&full) {
+        Err(_) => None,
+        Ok(meta) => {
+            let root = std::fs::canonicalize(worktree).map_err(|e| format!("worktree inaccesible: {e}"))?;
+            let real = std::fs::canonicalize(&full).map_err(|e| format!("{path}: {e}"))?;
+            if !meta.is_file() || meta.file_type().is_symlink() || !real.starts_with(&root) {
+                return Err(format!("{path} es un enlace o una entrada especial que Rascal no puede verificar"));
+            }
+            if meta.len() > FILE_VIEW_LIMIT {
+                return Err(too_big());
+            }
+            Some(std::fs::read(&full).map_err(|e| format!("{path}: {e}"))?)
+        }
+    };
+    if original.is_none() && modified.is_none() {
+        return Err(format!("{path} no existe ni en la base ni en el worktree"));
+    }
+
+    let raw_differ = original != modified;
+    let (original, bin_a) = original.map(view_text).map_or((None, false), |(t, b)| (t, b));
+    let (modified, bin_b) = modified.map(view_text).map_or((None, false), |(t, b)| (t, b));
+    let lf = |t: Option<String>| t.map(|t| t.replace("\r\n", "\n"));
+    let (original, modified) = (lf(original), lf(modified));
+    let eol_only = raw_differ && original.is_some() && original == modified;
+    Ok(FilePair { path: path.to_string(), original, modified, binary: bin_a || bin_b, eol_only })
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -363,5 +447,36 @@ pub(crate) mod tests {
         assert_eq!(review(&repo, &base).unwrap().fingerprint, r2.fingerprint);
         // Revisar no prepara nada en el índice.
         assert!(git(&repo, &["diff", "--cached", "--name-only"]).unwrap().trim().is_empty());
+    }
+
+    #[test]
+    fn file_pair_reads_both_sides_and_refuses_unsafe_paths() {
+        let repo = temp_repo("pair");
+        let base = resolve_commit(&repo, "HEAD").unwrap();
+        fs::write(repo.join("a.txt"), "dos\n").unwrap();
+        fs::remove_file(repo.join("del.txt")).unwrap();
+        fs::write(repo.join("nuevo.txt"), "hola\n").unwrap();
+
+        let p = file_pair(&repo, &base, "a.txt").unwrap();
+        assert_eq!((p.original.as_deref(), p.modified.as_deref(), p.binary, p.eol_only), (Some("uno\n"), Some("dos\n"), false, false));
+        let p = file_pair(&repo, &base, "del.txt").unwrap();
+        assert_eq!((p.original.as_deref(), p.modified), (Some("borrar\n"), None));
+        let p = file_pair(&repo, &base, "nuevo.txt").unwrap();
+        assert_eq!((p.original, p.modified.as_deref()), (None, Some("hola\n")));
+        let p = file_pair(&repo, &base, "bin.dat").unwrap();
+        assert!(p.binary && p.original.is_none() && p.modified.is_none());
+
+        // Solo finales de línea: mismo texto, marcado.
+        fs::write(repo.join("a.txt"), "uno\r\n").unwrap();
+        let p = file_pair(&repo, &base, "a.txt").unwrap();
+        assert!(p.eol_only);
+        assert_eq!(p.original, p.modified);
+
+        assert!(file_pair(&repo, &base, "no-existe.txt").is_err());
+        for bad in ["../fuera.txt", "", "/abs.txt", "a/../../b"] {
+            assert!(file_pair(&repo, &base, bad).unwrap_err().contains("no válida"), "{bad}");
+        }
+        fs::write(repo.join("grande.txt"), vec![b'x'; FILE_VIEW_LIMIT as usize + 1]).unwrap();
+        assert!(file_pair(&repo, &base, "grande.txt").unwrap_err().contains("MiB"));
     }
 }

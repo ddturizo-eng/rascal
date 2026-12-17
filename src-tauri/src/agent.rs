@@ -20,7 +20,7 @@ use std::time::Duration;
 
 use rascal_core::attempt::{Attempt, AttemptState, Attempts, NewAttempt};
 use rascal_core::codex::{AppServer, AppServerSpec, ApprovalRequest, Decision, Incoming};
-use rascal_core::git::Review;
+use rascal_core::git::{FilePair, Review};
 use serde::Serialize;
 use serde_json::Value;
 use tauri::ipc::Channel;
@@ -775,4 +775,11 @@ pub fn attempt_select(agents: State<'_, Agents>, project: String, id: i64) -> Re
 pub fn attempt_review(agents: State<'_, Agents>, project: String) -> Result<Review, String> {
     let id = agents.sessions.lock().unwrap().get(&project).and_then(|s| s.view.attempt.as_ref().map(|a| a.id)).ok_or("no hay intento en este proyecto")?;
     agents.attempts()?.review(id)
+}
+
+/// Base y versión actual de un archivo del intento que muestra el panel, para el visor de diff.
+#[tauri::command(async)]
+pub fn attempt_file(agents: State<'_, Agents>, project: String, path: String) -> Result<FilePair, String> {
+    let id = agents.sessions.lock().unwrap().get(&project).and_then(|s| s.view.attempt.as_ref().map(|a| a.id)).ok_or("no hay intento en este proyecto")?;
+    agents.attempts()?.file_pair(id, &path)
 }
