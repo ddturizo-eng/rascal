@@ -63,6 +63,31 @@ Los turnos tardaron de 1 a 3 s y el coste informado fue de 0,003–0,007 USD por
 
 ## Pendiente
 
-- Probar `--restricted` y `acceptEdits`, y decidir el perfil de configuración por proyecto (hallazgo 3).
+- ~~Probar `--restricted` y `acceptEdits`, y decidir el perfil de configuración por proyecto (hallazgo 3).~~ Hecho el 2026-12-17: ver "Perfil por proyecto" abajo.
 - ~~Probar la reanudación cuando la sesión original tenía un turno interrumpido.~~ Hecho el 2026-12-17 en el panel: tras cancelar (cierre y `--resume`) y tras una caída de Rascal, la conversación conservó el contexto.
 - ~~Llevar `ClaudeSession` al panel de agente junto a Codex, con un contrato común (MEJORAS §1).~~ Hecho: ver [MEJORAS §1 · Implementación](../product/MEJORAS-2026-12.md).
+
+## Perfil por proyecto (2026-12-17)
+
+Prueba con la CLI 2.1.317, `haiku`, una carpeta con `CLAUDE.md` y `--strict-mcp-config`. La configuración del usuario tenía cuatro plugins con hooks y skills.
+
+| Opción | Plugins del usuario | Hooks | Skills | `CLAUDE.md` del proyecto | Bash |
+|---|---|---|---|---|---|
+| sin opción | cargados | `SessionStart` y `UserPromptSubmit` | 160 | sí | sí |
+| `--setting-sources project,local` | no | ninguno | 18 (integradas) | sí | sí |
+| `--safe-mode` | cargados | ninguno | 18 | (lo leyó con Read) | sí |
+| `--restricted` | — | — | — | — | **no**: quita Bash y las herramientas que ejecutan código |
+
+**Decisión.**
+- **Perfil aislado (por defecto)**: `--setting-sources project,local`. Ignora `~/.claude/settings.json` (plugins, hooks y permisos del usuario) y deja la configuración del repositorio y la sesión de claude.ai.
+- **Perfil con tu configuración**: no pasa la opción.
+- `--restricted` no sirve para un agente de código, porque quita Bash.
+- `--safe-mode` está pensado para diagnosticar y deja cargados los plugins.
+- El modo de permisos es `default` o `acceptEdits`, por proyecto.
+- Se guarda en `claude` de `projects.json` y se cambia desde el panel; vale desde la próxima sesión.
+
+**Verificado en la app.**
+- Aislado con `acceptEdits`: la edición entró sin preguntar, el comando pidió permiso y la transcripción no tiene ningún hook.
+- Con tu configuración y `default`: la edición pidió permiso y la transcripción muestra los hooks del usuario.
+- Guardar desde el panel conserva las claves de `projects.json` que Rascal no conoce.
+
