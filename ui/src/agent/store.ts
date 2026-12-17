@@ -12,9 +12,17 @@ export type AgentState =
   | { state: "failed"; error: string }
   | { state: "blocked"; reason: string };
 
+export type AgentKind = "codex" | "claude";
+
+export const AGENT_LABEL: Record<AgentKind, string> = { codex: "Codex", claude: "Claude" };
+
+export function agentLabel(agent: string | undefined): string {
+  return AGENT_LABEL[agent as AgentKind] ?? "Agente";
+}
+
 export interface Item {
   id: string;
-  kind: "user" | "agent" | "command" | "fileChange" | "notice";
+  kind: "user" | "agent" | "command" | "fileChange" | "tool" | "notice";
   status: string;
   text: string;
   command?: string;
@@ -23,7 +31,9 @@ export interface Item {
 
 export interface Approval {
   requestId: string;
-  kind: "command" | "fileChange";
+  kind: "command" | "fileChange" | "tool";
+  /** Herramienta que pide permiso (Claude). */
+  tool: string | null;
   command: string | null;
   cwd: string | null;
   reason: string | null;
@@ -79,7 +89,7 @@ interface AgentsState {
   sessions: Record<string, SessionView>;
   /** Último error de una acción, por proyecto. */
   errors: Record<string, string | undefined>;
-  start: (project: string, mode: StartMode, task?: string, base?: string) => Promise<void>;
+  start: (project: string, mode: StartMode, task?: string, base?: string, agent?: AgentKind) => Promise<void>;
   /** Intentos del proyecto, del más reciente al más antiguo. */
   list: (project: string) => Promise<Attempt[]>;
   /** Muestra otro intento en el panel (sin sesión abierta). */
@@ -131,8 +141,10 @@ export const useAgents = create<AgentsState>((set) => {
   return {
     sessions: {},
     errors: {},
-    start: async (project, mode, task, base) =>
-      void (await run(project, () => invoke("agent_start", { project, mode, attempt: null, task: task ?? null, base: base ?? null }))),
+    start: async (project, mode, task, base, agent) =>
+      void (await run(project, () =>
+        invoke("agent_start", { project, mode, attempt: null, agent: agent ?? null, task: task ?? null, base: base ?? null }),
+      )),
     list: async (project) => {
       let result: Attempt[] = [];
       await run(project, async () => {

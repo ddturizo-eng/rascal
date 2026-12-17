@@ -1,10 +1,23 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { FileDiff, FilePen, GitBranch, Play, Plus, Power, SendHorizontal, ShieldAlert, Sparkles, Square, TerminalSquare } from "lucide-react";
+import { FileDiff, FilePen, GitBranch, Play, Plus, Power, SendHorizontal, ShieldAlert, Sparkles, Square, TerminalSquare, Wrench } from "lucide-react";
 import { listProjects, type Project } from "../projects";
 import { CheckBar } from "./CheckBar";
-import { isOpen, stateLabel, useAgents, type AgentState, type Approval, type Attempt, type Item, type Review } from "./store";
+import {
+  AGENT_LABEL,
+  agentLabel,
+  isOpen,
+  stateLabel,
+  useAgents,
+  type AgentKind,
+  type AgentState,
+  type Approval,
+  type Attempt,
+  type Item,
+  type Review,
+} from "./store";
 
 const PROJECT_KEY = "rascal.agent.project";
+const AGENT_KEY = "rascal.agent.kind";
 // CodeMirror solo se carga al abrir el primer diff.
 const DiffViewer = lazy(() => import("./DiffViewer").then((m) => ({ default: m.DiffViewer })));
 
@@ -47,37 +60,49 @@ function ItemRow({ item }: { item: Item }) {
   const running = item.status === "inProgress";
   const failed =
     ["failed", "declined", "unconfirmed"].includes(item.status) || (item.exitCode != null && item.exitCode !== 0);
-  const Icon = item.kind === "command" ? TerminalSquare : FilePen;
+  const Icon = item.kind === "command" ? TerminalSquare : item.kind === "tool" ? Wrench : FilePen;
   return (
     <details className={`ag-tool ${failed ? "bad" : ""}`} open={running}>
       <summary>
         <Icon size={13} />
-        <code>{item.kind === "command" ? item.command : "Cambios de archivos"}</code>
+        <code>{item.kind === "fileChange" ? item.text.split("\n")[0] || "Cambios de archivos" : item.command}</code>
         <span className="ag-tool-state">
           {running ? "en curso" : item.exitCode != null ? `código ${item.exitCode}` : (TOOL_STATUS[item.status] ?? item.status)}
         </span>
       </summary>
-      {item.text && <pre>{item.text}</pre>}
+      {item.text && item.kind !== "fileChange" && <pre>{item.text}</pre>}
     </details>
   );
 }
 
-function ApprovalCard({ approval, onDecide }: { approval: Approval; onDecide: (d: string) => void }) {
+function approvalTitle(label: string, a: Approval) {
+  if (a.kind === "command") return `${label} pide ejecutar un comando`;
+  if (a.kind === "fileChange") return `${label} pide cambiar un archivo`;
+  return `${label} pide usar ${a.tool ?? "una herramienta"}`;
+}
+
+function ApprovalCard({ approval, agent, onDecide }: { approval: Approval; agent: string | undefined; onDecide: (d: string) => void }) {
   return (
     <div className={`ag-approval ${approval.outsideSandbox ? "warn" : ""}`}>
       <div className="ag-approval-title">
         <ShieldAlert size={14} />
-        {approval.kind === "command" ? "Codex pide ejecutar un comando" : "Codex pide cambiar archivos"}
+        {approvalTitle(agentLabel(agent), approval)}
       </div>
       {approval.reason && <div className="ag-approval-reason">{approval.reason}</div>}
       {approval.command && <pre>{approval.command}</pre>}
       {approval.cwd && <div className="ag-approval-cwd">en {approval.cwd}</div>}
-      {approval.outsideSandbox && (
-        <div className="ag-approval-warn">
-          Correrá fuera del sandbox, con acceso a tu equipo y a la red. Windows no lo deja dentro del grupo de
-          procesos: Rascal lo rastrea aparte para poder detenerlo al cancelar.
-        </div>
-      )}
+      {approval.outsideSandbox &&
+        (agent === "claude" ? (
+          <div className="ag-approval-warn">
+            Claude Code no tiene sandbox en Windows: el comando correrá con tus permisos, con acceso a tu equipo y a la
+            red. Rascal lo contiene en un Job Object para poder detenerlo al cancelar.
+          </div>
+        ) : (
+          <div className="ag-approval-warn">
+            Correrá fuera del sandbox, con acceso a tu equipo y a la red. Windows no lo deja dentro del grupo de
+            procesos: Rascal lo rastrea aparte para poder detenerlo al cancelar.
+          </div>
+        ))}
       <div className="row-actions">
         {approval.decisions.map((d) => (
           <button key={d} className={`tb-btn ${d === "accept" ? "primary" : ""}`} onClick={() => onDecide(d)}>
@@ -196,18 +221,37 @@ function AttemptBar({
   );
 }
 
-/** Formulario breve para un intento nuevo: tarea y base opcionales. */
-function NewAttemptForm({ onCreate, onClose }: { onCreate: (task: string, base: string) => void; onClose: () => void }) {
+/** Formulario breve para un intento nuevo: agente, tarea y base opcionales. */
+function NewAttemptForm({ onCreate, onClose }: { onCreate: (task: string, base: string, agent: AgentKind) => void; onClose: () => void }) {
   const [task, setTask] = useState("");
   const [base, setBase] = useState("");
+  const [agent, setAgent] = useState<AgentKind>(() => {
+    try {
+      return localStorage.getItem(AGENT_KEY) === "claude" ? "claude" : "codex";
+    } catch {
+      return "codex";
+    }
+  });
   return (
     <form
       className="ag-new"
       onSubmit={(e) => {
         e.preventDefault();
-        onCreate(task.trim(), base.trim());
+        try {
+          localStorage.setItem(AGENT_KEY, agent);
+        } catch {
+          /* ignorar */
+        }
+        onCreate(task.trim(), base.trim(), agent);
       }}
     >
+      <select value={agent} onChange={(e) => setAgent(e.target.value as AgentKind)} aria-label="Agente" title="El agente queda fijo para este intento">
+        {(Object.keys(AGENT_LABEL) as AgentKind[]).map((k) => (
+          <option key={k} value={k}>
+            {AGENT_LABEL[k]}
+          </option>
+        ))}
+      </select>
       <input autoFocus placeholder="Tarea (opcional, p. ej. AVE-124)" value={task} onChange={(e) => setTask(e.target.value)} />
       <input placeholder="Base (HEAD)" value={base} onChange={(e) => setBase(e.target.value)} />
       <button className="tb-btn primary" type="submit">
@@ -237,6 +281,7 @@ export function AgentPanel() {
   const [creating, setCreating] = useState(false);
   const [review, setReview] = useState<Review | null>(null);
   const attempt = session?.attempt ?? null;
+  const label = attempt ? agentLabel(attempt.agent) : "Agente";
 
   const [diffPath, setDiffPath] = useState<string | null>(null);
   // La lista de cambios y el diff son de un intento concreto: se descartan al cambiar de intento o proyecto.
@@ -306,7 +351,7 @@ export function AgentPanel() {
 
   const onCancel = () => {
     if (!project) return;
-    if (confirm("Cancelar detiene a Codex y todos sus comandos, y después reanuda la conversación. ¿Continuar?"))
+    if (confirm(`Cancelar detiene el turno de ${label} y todos sus comandos; la conversación sigue. ¿Continuar?`))
       void cancel(project);
   };
 
@@ -320,7 +365,7 @@ export function AgentPanel() {
             </option>
           ))}
         </select>
-        <span className="ag-provider">Codex</span>
+        <span className="ag-provider">{label}</span>
         <span className={dotClass(state)} />
         <span className="ag-state" title={state?.state === "failed" ? state.error : state?.state === "blocked" ? state.reason : undefined}>
           {stateLabel(state)}
@@ -362,9 +407,9 @@ export function AgentPanel() {
       {creating && canStart && project && (
         <NewAttemptForm
           onClose={() => setCreating(false)}
-          onCreate={(task, base) => {
+          onCreate={(task, base, agent) => {
             setCreating(false);
-            void start(project, "newAttempt", task || undefined, base || undefined);
+            void start(project, "newAttempt", task || undefined, base || undefined, agent);
           }}
         />
       )}
@@ -402,15 +447,15 @@ export function AgentPanel() {
             {state?.state === "blocked"
               ? state.reason
               : attempt
-                ? "Abre una sesión para seguir trabajando con Codex en este intento. Usa tu cuenta de ChatGPT."
-                : "Crea un intento: Codex trabajará en un worktree y una rama propios, sin tocar tu carpeta del proyecto."}
+                ? `Abre una sesión para seguir trabajando con ${label} en este intento. Usa tu suscripción (${attempt.agent === "claude" ? "claude.ai" : "ChatGPT"}).`
+                : "Crea un intento: el agente trabajará en un worktree y una rama propios, sin tocar tu carpeta del proyecto."}
           </div>
         )}
         {items.map((i) => (
           <ItemRow key={i.id} item={i} />
         ))}
         {approvals.map((a) => (
-          <ApprovalCard key={a.requestId} approval={a} onDecide={(d) => project && void decide(project, a.requestId, d)} />
+          <ApprovalCard key={a.requestId} approval={a} agent={attempt?.agent} onDecide={(d) => project && void decide(project, a.requestId, d)} />
         ))}
         {state?.state === "failed" && <div className="ag-notice bad">{state.error}</div>}
       </div>
@@ -419,7 +464,7 @@ export function AgentPanel() {
       <div className="ag-compose">
         <textarea
           value={draft}
-          placeholder={open ? (running ? "Codex está trabajando…" : "Pide algo a Codex (Enter envía, Mayús+Enter salta de línea)") : "Abre una sesión primero"}
+          placeholder={open ? (running ? `${label} está trabajando…` : `Pide algo a ${label} (Enter envía, Mayús+Enter salta de línea)`) : "Abre una sesión primero"}
           disabled={!open}
           rows={2}
           onChange={(e) => setDraft(e.target.value)}
