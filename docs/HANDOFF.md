@@ -14,6 +14,7 @@ Spikes 1–5 de [ADR-007](product/ADR-007.md) hechos, más la capa de intentos.
 | Claude Code `-p` stream-json desde Rust | ✅ | [SPIKE-05](spikes/SPIKE-05.md) |
 | Contrato `AgentSession` común; Codex y Claude en el panel, agente elegido por intento | ✅ | [MEJORAS §1 · Implementación](product/MEJORAS-2026-12.md), `adapter.rs` |
 | Perfil de Claude por proyecto (aislado por defecto o con la configuración del usuario) y modo `default`/`acceptEdits`, desde el panel | ✅ | [SPIKE-05 · Perfil por proyecto](spikes/SPIKE-05.md) |
+| Cuenta y uso de Claude en el panel: aviso sin sesión, límites de 5 h y semanal, contexto y coste por turno | ✅ | [SPIKE-05 · Cuenta y uso](spikes/SPIKE-05.md) |
 | Contención común (Job, rastreo de escapados, registro, cierre confirmado) | ✅ | `crates/rascal-core/src/contained.rs` |
 | Capa de intentos: worktree por intento, bloqueo en SQLite, reconcile al arrancar, reanudar tras reiniciar, revisión con huella | ✅ | [SPEC-003 §Implementación](product/SPEC-003.md), `attempt.rs`, `git.rs` |
 | Selector de intentos en el panel (`attempt_select`, `agent_start` con `attempt`) | ✅ | [SPEC-003 §Selector](product/SPEC-003.md) |
@@ -21,7 +22,7 @@ Spikes 1–5 de [ADR-007](product/ADR-007.md) hechos, más la capa de intentos.
 | Check obligatorio y cierre con evidencia (estados `checking`/`closed`, SQLite v2) | ✅ | [SPEC-004 §Implementación](product/SPEC-004.md), `check.rs`, `checks.rs`, `CheckBar.tsx` |
 | Investigación de mejoras y propuesta de diseño/visualización | 📄 propuesta | [MEJORAS-2026-12](product/MEJORAS-2026-12.md), [DISENO-Y-VISUALIZACION](product/DISENO-Y-VISUALIZACION.md) |
 
-Verificación al cerrar: `cargo test -p rascal-core` → 60 tests OK; clippy del núcleo sin avisos; `cargo check -p rascal-app` sin avisos nuevos; `pnpm typecheck` limpio; selector, visor de diff, check y Claude en el panel probados en la app con `ui-lab` (SPEC-003, SPEC-004, MEJORAS §1).
+Verificación al cerrar: `cargo test -p rascal-core` → 61 tests OK; clippy del núcleo sin avisos; `cargo check -p rascal-app` sin avisos nuevos; `pnpm typecheck` limpio; selector, visor de diff, check y Claude en el panel probados en la app con `ui-lab` (SPEC-003, SPEC-004, MEJORAS §1).
 
 El test `pty::tests::powershell_tab_accepts_prediction_or_completes` dependía del tiempo: con la máquina cargada, la predicción no llegaba a pintarse antes de Tab. Ahora espera a verla.
 
@@ -41,9 +42,8 @@ Pendientes de Codex: comprobar el modelo al abrir la sesión (el modelo efectivo
 
 ## Siguiente trabajo, en orden
 
-1. **Claude: comprobar `claude auth status` también al mostrar el panel**, no solo al abrir, y ofrecer el comando de login. Y mostrar coste y uso por turno (`result.total_cost_usd`, ventana de 5 h y semanal de `rate_limit_event`).
-2. **Check del proyecto desde la UI** (hoy solo en `projects.json`) y el flujo automatizado de navegador con proveedor simulado que pide SPEC-004.
-3. Después, según [DISENO-Y-VISUALIZACION §Orden propuesto](product/DISENO-Y-VISUALIZACION.md): spike 6 ampliado (Chromium con perfil persistente, captura y extracción de estilos), `DESIGN.md` de Rascal, trazas OTel al lanzar servicios.
+1. **Check del proyecto desde la UI** (hoy solo en `projects.json`) y el flujo automatizado de navegador con proveedor simulado que pide SPEC-004.
+2. Después, según [DISENO-Y-VISUALIZACION §Orden propuesto](product/DISENO-Y-VISUALIZACION.md): spike 6 ampliado (Chromium con perfil persistente, captura y extracción de estilos), `DESIGN.md` de Rascal, trazas OTel al lanzar servicios.
 
 ## Cómo probar en la app sin tocar repos reales
 

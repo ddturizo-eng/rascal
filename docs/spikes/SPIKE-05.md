@@ -91,3 +91,21 @@ Prueba con la CLI 2.1.317, `haiku`, una carpeta con `CLAUDE.md` y `--strict-mcp-
 - Con tu configuración y `default`: la edición pidió permiso y la transcripción muestra los hooks del usuario.
 - Guardar desde el panel conserva las claves de `projects.json` que Rascal no conoce.
 
+## Cuenta y uso en el panel (2026-12-17)
+
+Qué da la CLI 2.1.317:
+
+- `claude auth status`: `loggedIn`, `authMethod` (`claude.ai`), `subscriptionType` (`pro`), además del correo y la organización.
+- `rate_limit_event` llega en cada turno. Trae `rate_limit_info.unifiedWindows.five_hour` y `seven_day`, cada uno con `utilization` (0–1) y `resetsAt` (segundos Unix).
+- `result` trae `total_cost_usd`, `usage` con `iterations` (una por llamada al modelo) y `modelUsage[modelo].contextWindow`. Con suscripción `total_cost_usd` es precio de lista (`costBasis: "list"`): no se cobra.
+
+Qué hace Rascal:
+
+- **Cuenta.** El comando `agent_account` devuelve solo `loggedIn`, el método y el plan; el correo y la organización no salen del núcleo. El panel lo consulta al montarse y cada vez que la ventana recupera el foco. Si no hay sesión, muestra un aviso bajo la cabecera con `claude auth login`, un botón para copiarlo y otro para volver a comprobar. El plan aparece en el título del nombre del agente.
+- **Límites.** La cabecera muestra "5 h N %" y "sem N %". El título dice cuándo se reinicia cada ventana, y desde el 80 % se ven en ámbar.
+- **Turno.** "ctx N %" es el contexto de la última llamada del turno: entrada + caché leída + caché creada, sobre `contextWindow`. El título da los tokens, la salida, la duración, el coste del turno y el de la sesión, aclarando que es precio de lista.
+
+**Verificado en la app.**
+- Con la cuenta real: plan `pro`, sin aviso, "5 h 39 % · sem 28 % · ctx 2 %" y las horas de reinicio.
+- Con `RASCAL_CLAUDE` apuntando a una CLI falsa que responde `loggedIn: false`: aviso visible, y al abrir la sesión, el error "no tiene sesión iniciada".
+
