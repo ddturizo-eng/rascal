@@ -1,4 +1,5 @@
-import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import { FileDiff, FilePen, GitBranch, Play, Plus, Power, SendHorizontal, ShieldAlert, SlidersHorizontal, Sparkles, Square, TerminalSquare, Wrench } from "lucide-react";
 import { CLAUDE_DEFAULTS, listProjects, setClaudeOptions, type ClaudeOptions, type Project } from "../projects";
 import { CheckBar } from "./CheckBar";
@@ -8,7 +9,11 @@ import {
   isOpen,
   stateLabel,
   useAgents,
+  type Account,
   type AgentKind,
+  type Limits,
+  type LimitWindow,
+  type TurnStats,
   type AgentState,
   type Approval,
   type Attempt,
@@ -316,6 +321,92 @@ function ClaudeSettingsForm({
   );
 }
 
+const NUM = new Intl.NumberFormat("es");
+const DEC = new Intl.NumberFormat("es", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+const USD = new Intl.NumberFormat("es", { style: "currency", currency: "USD", maximumFractionDigits: 4 });
+
+function resetText(w: LimitWindow) {
+  if (!w.resetsAt) return "";
+  const d = new Date(w.resetsAt * 1000);
+  const sameDay = d.toDateString() === new Date().toDateString();
+  const when = sameDay
+    ? d.toLocaleTimeString("es", { hour: "2-digit", minute: "2-digit" })
+    : d.toLocaleString("es", { weekday: "short", hour: "2-digit", minute: "2-digit" });
+  return ` · se reinicia ${sameDay ? "a las" : "el"} ${when}`;
+}
+
+/** Uso de los límites de la suscripción: ventana de 5 h y semanal. */
+function LimitsMeter({ limits }: { limits: Limits }) {
+  const part = (name: string, w: LimitWindow | null) =>
+    w && (
+      <span className={w.percent >= 80 ? "warn" : undefined} title={`${name}: ${w.percent.toFixed(0)} % usado${resetText(w)}`}>
+        {name === "Ventana de 5 h" ? "5 h" : "sem"} {Math.round(w.percent)} %
+      </span>
+    );
+  return (
+    <span className="ag-usage">
+      {part("Ventana de 5 h", limits.fiveHour)}
+      {part("Límite semanal", limits.weekly)}
+    </span>
+  );
+}
+
+/** Contexto ocupado en el último turno; el detalle (tokens, duración, coste) va en el título. */
+function TurnMeter({ stats, sessionCost }: { stats: TurnStats; sessionCost: number }) {
+  const ctx = stats.contextTokens;
+  const win = stats.contextWindow;
+  const lines = [
+    ctx != null && `Contexto: ${NUM.format(ctx)} tokens${win ? ` de ${NUM.format(win)}` : ""}`,
+    stats.outputTokens != null && `Salida del turno: ${NUM.format(stats.outputTokens)} tokens`,
+    stats.durationMs != null && `Duración: ${DEC.format(stats.durationMs / 1000)} s`,
+    stats.costUsd != null && `Coste del turno: ${USD.format(stats.costUsd)} a precio de lista`,
+    sessionCost > 0 && `Sesión: ${USD.format(sessionCost)} a precio de lista`,
+    "Con suscripción no se cobra: es una referencia del consumo.",
+  ].filter(Boolean);
+  if (ctx == null) return null;
+  const pct = win ? (ctx / win) * 100 : null;
+  return (
+    <span className={`ag-usage ${pct != null && pct >= 80 ? "warn" : ""}`} title={lines.join("\n")}>
+      ctx {pct != null ? `${pct < 1 ? DEC.format(pct) : Math.round(pct)} %` : `${NUM.format(Math.round(ctx / 1000))} k`}
+    </span>
+  );
+}
+
+/** Aviso cuando Claude Code no tiene sesión iniciada, con el comando para iniciarla. */
+function AccountBar({ account, error, onRecheck }: { account: Account | null; error: string | null; onRecheck: () => void }) {
+  const [copied, setCopied] = useState(false);
+  if (!error && (!account || account.loggedIn)) return null;
+  return (
+    <div className="ag-account">
+      <ShieldAlert size={13} />
+      {error ? (
+        <span>No se pudo comprobar la cuenta de Claude Code: {error}</span>
+      ) : (
+        <span>
+          Claude Code no tiene sesión iniciada. En una terminal, ejecuta <code>{account!.loginCommand}</code> y vuelve a comprobar.
+        </span>
+      )}
+      <span className="spacer" />
+      {account && (
+        <button
+          className="tb-btn"
+          onClick={() =>
+            void navigator.clipboard.writeText(account.loginCommand).then(() => {
+              setCopied(true);
+              setTimeout(() => setCopied(false), 1500);
+            })
+          }
+        >
+          {copied ? "Copiado" : "Copiar comando"}
+        </button>
+      )}
+      <button className="tb-btn" onClick={onRecheck}>
+        Comprobar de nuevo
+      </button>
+    </div>
+  );
+}
+
 export function AgentPanel() {
   const [projects, setProjects] = useState<Project[]>([]);
   const [project, setProject] = useState<string | null>(() => {
@@ -332,6 +423,23 @@ export function AgentPanel() {
   const [attempts, setAttempts] = useState<Attempt[]>([]);
   const [creating, setCreating] = useState(false);
   const [settings, setSettings] = useState(false);
+  const [account, setAccount] = useState<Account | null>(null);
+  const [accountError, setAccountError] = useState<string | null>(null);
+  const checkAccount = useCallback(() => {
+    invoke<Account>("agent_account", { agent: "claude" }).then(
+      (a) => {
+        setAccount(a);
+        setAccountError(null);
+      },
+      (e) => setAccountError(String(e)),
+    );
+  }, []);
+  // Al volver a la ventana (p. ej. tras `claude auth login` en una terminal) se comprueba de nuevo.
+  useEffect(() => {
+    checkAccount();
+    window.addEventListener("focus", checkAccount);
+    return () => window.removeEventListener("focus", checkAccount);
+  }, [checkAccount]);
   const [review, setReview] = useState<Review | null>(null);
   const attempt = session?.attempt ?? null;
   const label = attempt ? agentLabel(attempt.agent) : "Agente";
@@ -418,16 +526,15 @@ export function AgentPanel() {
             </option>
           ))}
         </select>
-        <span className="ag-provider">{label}</span>
+        <span className="ag-provider" title={attempt?.agent === "claude" && account?.plan ? `Claude Code · plan ${account.plan}` : undefined}>
+          {label}
+        </span>
         <span className={dotClass(state)} />
         <span className="ag-state" title={state?.state === "failed" ? state.error : state?.state === "blocked" ? state.reason : undefined}>
           {stateLabel(state)}
         </span>
-        {session?.usagePercent != null && (
-          <span className="ag-usage" title="Uso de la ventana de 5 h de la suscripción">
-            {Math.round(session.usagePercent)} % · 5 h
-          </span>
-        )}
+        {session?.limits && <LimitsMeter limits={session.limits} />}
+        {session?.lastTurn && <TurnMeter stats={session.lastTurn} sessionCost={session.sessionCostUsd} />}
         <span className="spacer" />
         {running && (
           <button className="tb-btn" onClick={onCancel} title="Detiene el turno y todos sus procesos">
@@ -477,6 +584,7 @@ export function AgentPanel() {
         )}
       </div>
 
+      {(!attempt || attempt.agent === "claude") && <AccountBar account={account} error={accountError} onRecheck={checkAccount} />}
       {settings && project && (
         <ClaudeSettingsForm
           key={project}

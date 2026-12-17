@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::Duration;
 
-use rascal_core::adapter::{self, AgentItem, AgentKind, AgentSession, ApprovalPrompt, CancelOutcome, Decision, OpenSpec};
+use rascal_core::adapter::{self, Account, AgentItem, AgentKind, AgentSession, ApprovalPrompt, CancelOutcome, Decision, Limits, OpenSpec, TurnStats};
 use rascal_core::attempt::{Attempt, AttemptState, Attempts, NewAttempt};
 use rascal_core::git::{FilePair, Review};
 use serde::Serialize;
@@ -63,8 +63,12 @@ pub struct SessionView {
     pub state: AgentState,
     pub items: Vec<ItemView>,
     pub approvals: Vec<ApprovalView>,
-    /// Uso de la ventana de 5 h de la suscripción, si Codex lo informó.
-    pub usage_percent: Option<f64>,
+    /// Límites de la suscripción (5 h y semanal), si el agente los informó.
+    pub limits: Option<Limits>,
+    /// Cifras del último turno terminado.
+    pub last_turn: Option<TurnStats>,
+    /// Suma de `cost_usd` de los turnos de esta sesión (precio de lista, no se cobra con suscripción).
+    pub session_cost_usd: f64,
     /// Hay una conversación cerrada que se puede reanudar.
     pub can_resume: bool,
     /// Intento en el que trabaja (o trabajó) la sesión: worktree, rama y estado.
@@ -211,7 +215,9 @@ impl Session {
                 state: AgentState::Closed,
                 items: Vec::new(),
                 approvals: Vec::new(),
-                usage_percent: None,
+                limits: None,
+                last_turn: None,
+                session_cost_usd: 0.0,
                 can_resume: false,
                 attempt: None,
             },
@@ -498,7 +504,9 @@ fn open_session(app: &AppHandle, agents: &Agents, project: &str, mode: Mode, att
         set_attempt(s, attempt.clone());
         s.view.state = AgentState::Idle;
         // El uso es de la suscripción del agente: no se mezcla el de otro.
-        s.view.usage_percent = None;
+        s.view.limits = None;
+        s.view.last_turn = None;
+        s.view.session_cost_usd = 0.0;
         s.push(notice(&match opened.resumed {
             Some(true) => format!("{label} reanudó la conversación del intento {}: conserva el contexto.", attempt.name),
             Some(false) => format!("No se pudo reanudar la conversación: {label} empieza sin el contexto anterior."),
@@ -545,7 +553,11 @@ fn pump(app: AppHandle, project: String, attempt_id: i64, server: Arc<dyn AgentS
                     _ => {}
                 }
             }),
-            adapter::AgentEvent::Usage { percent } => agents.update(&project, |s| s.view.usage_percent = Some(percent)),
+            adapter::AgentEvent::Usage(limits) => agents.update(&project, |s| s.view.limits = Some(limits)),
+            adapter::AgentEvent::Stats(stats) => agents.update(&project, |s| {
+                s.view.session_cost_usd += stats.cost_usd.unwrap_or(0.0);
+                s.view.last_turn = Some(stats);
+            }),
             adapter::AgentEvent::SessionRef(r) => {
                 if let Ok(store) = agents.attempts() {
                     let _ = store.set_session_ref(attempt_id, Some(&r));
@@ -564,6 +576,15 @@ fn pump(app: AppHandle, project: String, attempt_id: i64, server: Arc<dyn AgentS
                 return;
             }
         }
+    }
+}
+
+/// Estado de la cuenta del agente (sin datos personales). Solo Claude por ahora.
+#[tauri::command(async)]
+pub fn agent_account(agent: String) -> Result<Account, String> {
+    match AgentKind::parse(&agent)? {
+        AgentKind::Claude => adapter::claude_account(),
+        AgentKind::Codex => Err("el estado de la cuenta de Codex no está disponible".into()),
     }
 }
 

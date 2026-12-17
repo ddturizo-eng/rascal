@@ -309,6 +309,7 @@ pub fn run() {
             agent::agent_list,
             agent::agent_start,
             agent::agent_send,
+            agent::agent_account,
             agent::agent_decide,
             agent::agent_cancel,
             agent::agent_stop,

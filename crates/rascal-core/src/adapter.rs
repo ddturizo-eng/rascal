@@ -117,8 +117,10 @@ pub enum AgentEvent {
     TurnStarted { turn: String },
     /// Fin del turno. `error` si falló; `interrupted` si se canceló.
     TurnEnded { error: Option<String>, interrupted: bool },
-    /// Uso de la ventana de 5 h de la suscripción, en porcentaje.
-    Usage { percent: f64 },
+    /// Uso de los límites de la suscripción.
+    Usage(Limits),
+    /// Cifras del turno que termina; llega justo antes de `TurnEnded`.
+    Stats(TurnStats),
     /// Id para reanudar la conversación (Claude lo anuncia en el primer turno).
     SessionRef(String),
     Notice(String),
@@ -211,6 +213,50 @@ impl ClaudeOptions {
         };
         format!("{profile}; {mode}")
     }
+}
+
+/// Uso de una ventana de límite de la suscripción.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LimitWindow {
+    /// 0–100.
+    pub percent: f64,
+    /// Segundos Unix en que se reinicia.
+    pub resets_at: Option<i64>,
+}
+
+/// Límites de la suscripción: ventana de 5 h y semanal.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Limits {
+    pub five_hour: Option<LimitWindow>,
+    pub weekly: Option<LimitWindow>,
+}
+
+/// Cifras de un turno.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TurnStats {
+    /// Coste a precio de lista que informa la CLI. Con suscripción no se cobra: es una referencia.
+    pub cost_usd: Option<f64>,
+    /// Tokens de entrada de la última llamada (incluida la caché): lo que ocupa el contexto.
+    pub context_tokens: Option<u64>,
+    pub context_window: Option<u64>,
+    pub output_tokens: Option<u64>,
+    pub duration_ms: Option<u64>,
+}
+
+/// Estado de la cuenta de un agente, sin datos personales (ni correo ni organización).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Account {
+    pub logged_in: bool,
+    /// `claude.ai`, `console`…
+    pub method: Option<String>,
+    /// `pro`, `max`…
+    pub plan: Option<String>,
+    /// Comando para iniciar sesión en una terminal.
+    pub login_command: String,
 }
 
 /// Cómo abrir una sesión.
@@ -448,7 +494,14 @@ fn codex_notification(method: &str, params: &Value) -> Option<AgentEvent> {
             let error = params.pointer("/turn/error/message").and_then(Value::as_str).map(str::to_string);
             Some(AgentEvent::TurnEnded { interrupted: status == "interrupted" && error.is_none(), error })
         }
-        "account/rateLimits/updated" => params.pointer("/rateLimits/primary/usedPercent").and_then(Value::as_f64).map(|percent| AgentEvent::Usage { percent }),
+        "account/rateLimits/updated" => {
+            let window = |k: &str| {
+                let w = params.pointer(&format!("/rateLimits/{k}"))?;
+                Some(LimitWindow { percent: w.get("usedPercent")?.as_f64()?, resets_at: w.get("resetsAt").and_then(Value::as_i64) })
+            };
+            let five_hour = window("primary");
+            five_hour.map(|_| AgentEvent::Usage(Limits { five_hour, weekly: window("secondary") }))
+        }
         "error" => Some(AgentEvent::Notice(params.pointer("/error/message").and_then(Value::as_str).unwrap_or("error de Codex").to_string())),
         _ => None,
     }
@@ -464,7 +517,29 @@ const SHELL_TOOLS: &[&str] = &["Bash", "PowerShell"];
 const INTERRUPT_SETTLE: Duration = Duration::from_secs(3);
 
 /// Cuenta de Claude Code: `Ok(())` si hay sesión iniciada con claude.ai.
+/// Estado de la cuenta de Claude Code (`claude auth status`).
+pub fn claude_account() -> Result<Account, String> {
+    claude_status(&claude::find_claude()).map(|v| account_from_status(&v))
+}
+
+fn account_from_status(status: &Value) -> Account {
+    let text = |k: &str| status.get(k).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string);
+    Account {
+        logged_in: status.get("loggedIn").and_then(Value::as_bool) == Some(true),
+        method: text("authMethod"),
+        plan: text("subscriptionType"),
+        login_command: "claude auth login".into(),
+    }
+}
+
 pub fn claude_auth(program: &Path) -> Result<(), String> {
+    if !account_from_status(&claude_status(program)?).logged_in {
+        return Err("Claude Code no tiene sesión iniciada. Ejecuta `claude auth login` en una terminal.".into());
+    }
+    Ok(())
+}
+
+fn claude_status(program: &Path) -> Result<Value, String> {
     let mut cmd = Command::new(program);
     cmd.args(["auth", "status"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     for var in claude::inherited_vars_to_strip(std::env::vars_os().map(|(k, _)| k)) {
@@ -477,11 +552,34 @@ pub fn claude_auth(program: &Path) -> Result<(), String> {
     }
     let out = cmd.output().map_err(|e| format!("no se encontró Claude Code ({}): {e}", program.display()))?;
     let text = String::from_utf8_lossy(&out.stdout);
-    let status: Value = serde_json::from_str(text.trim()).map_err(|_| format!("`claude auth status` respondió algo inesperado: {}", text.trim()))?;
-    if status.get("loggedIn").and_then(Value::as_bool) != Some(true) {
-        return Err("Claude Code no tiene sesión iniciada. Ejecuta `claude auth login` en una terminal.".into());
+    serde_json::from_str(text.trim()).map_err(|_| format!("`claude auth status` respondió algo inesperado: {}", text.trim()))
+}
+
+/// Límites de un `rate_limit_event` de Claude.
+fn claude_limits(message: &Value) -> Option<Limits> {
+    let windows = message.pointer("/rate_limit_info/unifiedWindows")?;
+    let window = |k: &str| {
+        let w = windows.get(k)?;
+        Some(LimitWindow { percent: w.get("utilization")?.as_f64()? * 100.0, resets_at: w.get("resetsAt").and_then(Value::as_i64) })
+    };
+    let limits = Limits { five_hour: window("five_hour"), weekly: window("seven_day") };
+    (limits.five_hour.is_some() || limits.weekly.is_some()).then_some(limits)
+}
+
+/// Cifras de un `result` de Claude.
+fn claude_stats(message: &Value) -> TurnStats {
+    let usage = message.get("usage");
+    // La última llamada del turno es la que refleja el contexto actual.
+    let last = usage.and_then(|u| u.get("iterations")).and_then(Value::as_array).and_then(|a| a.last()).or(usage);
+    let context_tokens = last.map(|u| ["input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"].iter().filter_map(|k| u.get(*k).and_then(Value::as_u64)).sum::<u64>()).filter(|n| *n > 0);
+    let context_window = message.get("modelUsage").and_then(Value::as_object).and_then(|m| m.values().filter_map(|v| v.get("contextWindow").and_then(Value::as_u64)).max());
+    TurnStats {
+        cost_usd: message.get("total_cost_usd").and_then(Value::as_f64),
+        context_tokens,
+        context_window,
+        output_tokens: usage.and_then(|u| u.get("output_tokens")).and_then(Value::as_u64),
+        duration_ms: message.get("duration_ms").and_then(Value::as_u64),
     }
-    Ok(())
 }
 
 pub struct ClaudeAgent {
@@ -570,6 +668,9 @@ impl ClaudeAgent {
                 out.push(AgentEvent::Item(item));
             }
             let error = if result.is_error && !interrupted { Some(result.result.clone().unwrap_or_else(|| result.subtype.clone())) } else { None };
+            if let claude::Incoming::Message { message, .. } = &msg {
+                out.push(AgentEvent::Stats(claude_stats(message)));
+            }
             out.push(AgentEvent::TurnEnded { error, interrupted });
             if let Some(id) = result.session_id {
                 let mut cur = self.session_ref.lock().unwrap();
@@ -609,11 +710,7 @@ impl ClaudeAgent {
                         })
                         .collect()
                 }
-                "rate_limit_event" => message
-                    .pointer("/rate_limit_info/unifiedWindows/five_hour/utilization")
-                    .and_then(Value::as_f64)
-                    .map(|u| vec![AgentEvent::Usage { percent: u * 100.0 }])
-                    .unwrap_or_default(),
+                "rate_limit_event" => claude_limits(&message).map(|l| vec![AgentEvent::Usage(l)]).unwrap_or_default(),
                 _ => Vec::new(),
             },
             claude::Incoming::ControlRequest { request_id, subtype, .. } => {
@@ -891,7 +988,10 @@ mod tests {
         let ev = codex_notification("item/completed", &json!({ "item": { "id": "i1", "type": "commandExecution", "command": "pwsh -c ls", "commandActions": [{ "command": "ls" }], "aggregatedOutput": "a", "exitCode": 0, "status": "completed" } }));
         let Some(AgentEvent::Item(item)) = ev else { panic!() };
         assert_eq!((item.command.as_deref(), item.exit_code), (Some("ls"), Some(0)));
-        assert_eq!(codex_notification("account/rateLimits/updated", &json!({ "rateLimits": { "primary": { "usedPercent": 12.5 } } })), Some(AgentEvent::Usage { percent: 12.5 }));
+        assert_eq!(
+            codex_notification("account/rateLimits/updated", &json!({ "rateLimits": { "primary": { "usedPercent": 12.5 } } })),
+            Some(AgentEvent::Usage(Limits { five_hour: Some(LimitWindow { percent: 12.5, resets_at: None }), weekly: None }))
+        );
         assert_eq!(codex_notification("item/reasoning/delta", &json!({})), None);
     }
 
@@ -901,6 +1001,36 @@ mod tests {
             assert_eq!(AgentKind::parse(k.as_str()).unwrap(), k);
         }
         assert!(AgentKind::parse("gemini").is_err());
+    }
+
+    #[test]
+    fn claude_limits_stats_and_account_from_real_shapes() {
+        let ev = json!({ "type": "rate_limit_event", "rate_limit_info": { "status": "allowed", "rateLimitType": "five_hour",
+            "unifiedWindows": { "five_hour": { "utilization": 0.37, "resetsAt": 1797558600, "status": "allowed" },
+                                "seven_day": { "utilization": 0.28, "resetsAt": 1797850800, "status": "allowed" } } } });
+        let l = claude_limits(&ev).unwrap();
+        assert!((l.five_hour.unwrap().percent - 37.0).abs() < 1e-9);
+        assert_eq!(l.weekly.unwrap().resets_at, Some(1797850800));
+        assert_eq!(claude_limits(&json!({ "rate_limit_info": {} })), None);
+
+        let result = json!({ "type": "result", "total_cost_usd": 0.0016, "duration_ms": 1418,
+            "usage": { "input_tokens": 2, "cache_read_input_tokens": 14256, "cache_creation_input_tokens": 7088, "output_tokens": 97,
+                "iterations": [
+                    { "input_tokens": 1, "cache_read_input_tokens": 100, "cache_creation_input_tokens": 0, "output_tokens": 5 },
+                    { "input_tokens": 2, "cache_read_input_tokens": 14256, "cache_creation_input_tokens": 7088, "output_tokens": 92 } ] },
+            "modelUsage": { "claude-haiku-5-5": { "contextWindow": 1000000 } } });
+        let s = claude_stats(&result);
+        assert_eq!(s.context_tokens, Some(21346));
+        assert_eq!(s.context_window, Some(1_000_000));
+        assert_eq!(s.output_tokens, Some(97));
+        assert_eq!(s.cost_usd, Some(0.0016));
+        assert_eq!(claude_stats(&json!({ "type": "result" })), TurnStats::default());
+
+        let a = account_from_status(&json!({ "loggedIn": true, "authMethod": "claude.ai", "subscriptionType": "pro", "email": "x@y" }));
+        assert!(a.logged_in);
+        assert_eq!(a.plan.as_deref(), Some("pro"));
+        assert!(!serde_json::to_string(&a).unwrap().contains("x@y"));
+        assert!(!account_from_status(&json!({ "loggedIn": false })).logged_in);
     }
 
     #[test]

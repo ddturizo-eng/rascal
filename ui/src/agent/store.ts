@@ -77,9 +77,42 @@ export interface SessionView {
   state: AgentState;
   items: Item[];
   approvals: Approval[];
-  usagePercent: number | null;
+  /** Límites de la suscripción (5 h y semanal). */
+  limits: Limits | null;
+  /** Cifras del último turno terminado. */
+  lastTurn: TurnStats | null;
+  /** Suma del coste de los turnos de la sesión, a precio de lista (no se cobra con suscripción). */
+  sessionCostUsd: number;
   canResume: boolean;
   attempt: Attempt | null;
+}
+
+export interface LimitWindow {
+  /** 0–100. */
+  percent: number;
+  /** Segundos Unix. */
+  resetsAt: number | null;
+}
+
+export interface Limits {
+  fiveHour: LimitWindow | null;
+  weekly: LimitWindow | null;
+}
+
+export interface TurnStats {
+  costUsd: number | null;
+  contextTokens: number | null;
+  contextWindow: number | null;
+  outputTokens: number | null;
+  durationMs: number | null;
+}
+
+/** Estado de la cuenta del agente, sin datos personales. */
+export interface Account {
+  loggedIn: boolean;
+  method: string | null;
+  plan: string | null;
+  loginCommand: string;
 }
 
 type AgentEvent =

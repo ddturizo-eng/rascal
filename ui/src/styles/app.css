@@ -198,7 +198,10 @@ html:not([data-bg="mica"]) .titlebar .status { display: none; }
 .ag-head .spacer { flex: 1; }
 .ag-provider { font: var(--s-type-meta); color: var(--s-text-tertiary); }
 .ag-state { font: var(--s-type-meta); color: var(--s-text-secondary); white-space: nowrap; }
-.ag-usage { font: var(--s-type-meta); color: var(--s-text-tertiary); white-space: nowrap; }
+.ag-usage { display: inline-flex; gap: 8px; font: var(--s-type-meta); color: var(--s-text-tertiary); white-space: nowrap; cursor: default; }
+.ag-usage .warn, .ag-usage.warn { color: #f5c26b; }
+.ag-account { flex: none; display: flex; align-items: center; gap: 8px; padding: 6px 12px; border-bottom: 1px solid var(--s-border-subtle); color: #f5c26b; font: var(--s-type-meta); }
+.ag-account code { font-family: var(--s-font-mono, monospace); color: var(--s-text-primary); }
 .tb-btn:disabled { opacity: 0.4; cursor: default; }
 .tb-btn.primary { background: var(--s-accent); color: var(--s-text-on-accent); }
 .tb-btn.primary:hover { background: var(--s-accent); color: var(--s-text-on-accent); filter: brightness(1.08); }
