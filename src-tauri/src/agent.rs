@@ -273,7 +273,7 @@ fn append_capped(s: &mut String, delta: &str) {
 
 /// Carpeta de los registros por proyecto de la versión anterior (antes de los intentos).
 fn legacy_ledger_dir(app: &AppHandle) -> Result<PathBuf, String> {
-    Ok(app.path().app_data_dir().map_err(|e| e.to_string())?.join("agents"))
+    Ok(crate::data_dir(app)?.join("agents"))
 }
 
 /// Al arrancar Rascal: abre el registro de intentos, reconcilia lo que dejó la ejecución
@@ -290,9 +290,9 @@ pub fn init(app: &AppHandle) {
         }
     }
     let _ = legacy_ledger_dir;
-    let store = match app.path().app_data_dir() {
+    let store = match crate::data_dir(app) {
         Ok(dir) => Attempts::open(&dir.join("rascal.sqlite"), dir.join("attempts"), rascal_core::attempt::default_worktrees_root()),
-        Err(e) => Err(e.to_string()),
+        Err(e) => Err(e),
     };
     let store = match store {
         Ok(s) => Arc::new(s),

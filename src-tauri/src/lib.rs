@@ -53,7 +53,12 @@ struct Project {
 #[derive(Default)]
 struct Scrollback(Mutex<HashMap<String, String>>);
 
+/// Carpeta de datos: `projects.json`, el registro de intentos, scrollback. `RASCAL_DATA_DIR`
+/// la cambia, para que las pruebas de extremo a extremo no toquen los datos del usuario.
 fn data_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    if let Some(dir) = std::env::var_os("RASCAL_DATA_DIR").filter(|d| !d.is_empty()) {
+        return Ok(PathBuf::from(dir));
+    }
     app.path().app_data_dir().map_err(|e| e.to_string())
 }
 

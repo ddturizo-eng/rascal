@@ -205,7 +205,11 @@ fn slug(s: &str) -> String {
 /// Raíz por defecto de los worktrees: `%USERPROFILE%\.rascal\worktrees`. No en `%LOCALAPPDATA%`
 /// ni en `%APPDATA%`: un paquete MSIX virtualiza esas carpetas y el sandbox de Codex, que corre
 /// fuera del paquete, no las ve (spike 4, hallazgo 6); y `%APPDATA%` puede sincronizarse.
+/// `RASCAL_WORKTREES` la cambia (pruebas de extremo a extremo).
 pub fn default_worktrees_root() -> PathBuf {
+    if let Some(dir) = std::env::var_os("RASCAL_WORKTREES").filter(|d| !d.is_empty()) {
+        return PathBuf::from(dir);
+    }
     let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
     home.join(".rascal").join("worktrees")
 }

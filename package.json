@@ -8,7 +8,8 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "e2e": "node scripts/e2e/flow.mjs"
   },
   "dependencies": {
     "@codemirror/language": "6.13.1",
