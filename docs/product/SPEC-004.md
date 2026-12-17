@@ -27,3 +27,67 @@ Cerrar una tarea solo cuando el check del proyecto pasa sobre los cambios revisa
 - Cambiar un archivo durante el check y después del check. En ambos casos debe quedar bloqueado el cierre con la evidencia anterior.
 - Cambiar los argumentos del check y verificar que el resultado previo queda inválido.
 - Automatizar un flujo de navegador con proveedor simulado que cree la tarea, resuelva una aprobación, revise el diff, ejecute el check y confirme el estado cerrado.
+
+## Implementación (2026-12-17)
+
+Núcleo en `crates/rascal-core/src/check.rs`; comandos en `src-tauri/src/checks.rs`; UI en `ui/src/agent/CheckBar.tsx` (barra **Check** bajo la del intento).
+
+**Configuración.** Campo `check` del proyecto en `projects.json`, con argumentos estructurados y sin shell. Se lee en cada acción: la UI no manda el comando.
+
+```json
+"check": { "program": "pnpm.cmd", "args": ["test"], "cwd": "web", "env": {}, "timeoutSecs": 600 }
+```
+
+`cwd` es relativa al worktree y no admite `..`. En Windows un script necesita su extensión (`pnpm.cmd`); si falta, el resultado `notRunnable` lo sugiere. Límite por defecto: 600 s.
+
+**Estados del intento.** Se añaden `checking` y `closed` (esquema SQLite v2, tablas `checks` y `closures`). `checking` reserva el worktree igual que `active`: no se abre sesión de agente ni otro check, y el panel no deja cambiar de intento. `closed` no admite sesiones ni checks.
+
+**Ejecución.** El orden es este:
+
+1. `ready|stopped → checking`.
+2. Se calcula la huella (`git::review`).
+3. El proceso se lanza en un Job Object, con el registro de procesos del intento.
+4. Stdout y stderr se leen por líneas, sin ANSI, y se guardan los últimos 256 KiB.
+5. Al terminar, `shutdown` corta lo que el check dejara vivo y se recalcula la huella.
+
+El resultado sale así:
+
+- `passed`: código 0 y huella igual antes y después.
+- `failed`: código distinto de 0, o el check cambió los archivos revisables.
+- `notRunnable`: no se pudo lanzar.
+- `cancelled`: lo canceló el usuario.
+- `interrupted`: superó el límite de tiempo, o Rascal se cerró durante el check (lo marca `reconcile` al arrancar).
+
+Si la detención no se confirma, el intento queda `blocked` y el resultado no puede ser `passed`. La definición del check se guarda como hash (programa, argumentos, carpeta, entorno y límite).
+
+**Vigencia y cierre.** El check sirve para cerrar solo si se cumple todo esto:
+
+- Es el último check del intento.
+- Pasó.
+- Su definición es la vigente.
+- Su huella final es la actual.
+- No hay sesión ni check en curso.
+
+**Aprobar y cerrar** vuelve a comprobarlo todo y escribe, en una transacción, `closed` en el intento y una fila en `closures`: check, huella, diff completo, lista de archivos con su SHA-256 y fecha. Una segunda aprobación falla porque el intento ya está cerrado. Rascal no integra ni hace push.
+
+**Verificado.** Hay 6 tests en `check::tests`:
+
+- Pasa y cierra una sola vez.
+- Una definición distinta invalida el resultado.
+- Un cambio después del check bloquea el cierre.
+- Un check más reciente obliga a cerrar con ese.
+- Un check que modifica archivos falla.
+- Cubren código no cero, ejecutable ausente, timeout y cancelación.
+- Con sesión abierta no se ejecuta.
+- Tras una caída, queda `interrupted` y el intento vuelve a `stopped`.
+- La salida se recorta por delante.
+
+Se probó en la app con `ui-lab` y `node --check long.cjs`:
+
+- Un error de sintaxis da `falló` con la salida visible.
+- Un cambio posterior deja el resultado `no vigente`.
+- Con una sesión abierta, **Ejecutar check** queda deshabilitado.
+- Al arreglarlo, el check pasa, se aprueba y el intento queda `cerrado`. La evidencia queda en `closures` y no se puede reanudar, volver a ejecutar ni cerrar otra vez.
+- Con `ping -n 20`, **Cancelar** corta el proceso (no queda `ping.exe`). Mientras corre, el selector de intentos está bloqueado.
+
+**Pendiente:** el flujo automatizado de navegador con proveedor simulado (último punto de Aceptación). Tampoco hay todavía un editor del check en la UI: se configura en `projects.json`.

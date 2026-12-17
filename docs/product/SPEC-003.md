@@ -83,7 +83,6 @@ Verificado en la app con `ui-lab`: modificado (`long.cjs`, sintaxis JS, unificad
 
 Pendiente:
 
-- Check obligatorio sobre la huella (SPEC-004).
 - Comprobar `model/list` al abrir la sesión y avisar si el modelo configurado no está disponible.
 - `canResume` solo con hilos que tuvieron al menos un turno (hallazgo 4).
 - Adaptador de Claude en el panel con el mismo intento (MEJORAS §1).
