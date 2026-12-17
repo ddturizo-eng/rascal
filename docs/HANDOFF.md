@@ -15,9 +15,10 @@ Spikes 1–5 de [ADR-007](product/ADR-007.md) hechos, más la capa de intentos.
 | Contención común (Job, rastreo de escapados, registro, cierre confirmado) | ✅ | `crates/rascal-core/src/contained.rs` |
 | Capa de intentos: worktree por intento, bloqueo en SQLite, reconcile al arrancar, reanudar tras reiniciar, revisión con huella | ✅ | [SPEC-003 §Implementación](product/SPEC-003.md), `attempt.rs`, `git.rs` |
 | Selector de intentos en el panel (`attempt_select`, `agent_start` con `attempt`) | ✅ | [SPEC-003 §Selector](product/SPEC-003.md) |
+| Visor de diff por archivo (CodeMirror 6 + `@codemirror/merge`, unificado y lado a lado) | ✅ | [SPEC-003 §Visor de diff](product/SPEC-003.md), `ui/src/agent/DiffViewer.tsx` |
 | Investigación de mejoras y propuesta de diseño/visualización | 📄 propuesta | [MEJORAS-2026-12](product/MEJORAS-2026-12.md), [DISENO-Y-VISUALIZACION](product/DISENO-Y-VISUALIZACION.md) |
 
-Verificación al cerrar: `cargo test -p rascal-core` → 47 tests OK; `cargo check -p rascal-app` sin avisos; `pnpm typecheck` limpio; selector probado en la app con `ui-lab` (SPEC-003).
+Verificación al cerrar: `cargo test -p rascal-core` → 48 tests OK; `cargo check -p rascal-app` sin avisos; `pnpm typecheck` limpio; selector y visor de diff probados en la app con `ui-lab` (SPEC-003).
 
 ## Antes de usar Codex en Rascal
 
@@ -32,12 +33,11 @@ Claude Code: la CLI tiene su propia sesión (`claude auth status`). Estaba inici
 
 ## Siguiente trabajo, en orden
 
-1. **Visor de diff** con CodeMirror 6 + `@codemirror/merge` (ADR-007), alimentado por `attempt_review` (`Review.diff`, `files`, `fingerprint`).
-2. **Check obligatorio sobre la huella** (SPEC-004, ADR-006): ejecutar el check en el worktree con el intento bloqueado y cerrar solo si la huella no cambió desde la revisión.
-3. **Claude en el panel** con el mismo intento: extraer un contrato `AgentAdapter` común a `codex.rs` y `claude.rs` (MEJORAS §1). Política en Windows: modo `default`, aviso de "sin sandbox" (SPIKE-05).
-4. **Comprobar `model/list` al abrir la sesión de Codex** y avisar si el modelo configurado no está disponible.
-5. **`canResume` solo tras el primer turno.** Un hilo sin turnos no tiene rollout y `thread/resume` falla (SPEC-003, hallazgo 4): hoy el botón dice "Reanudar" y acaba en conversación nueva con aviso.
-6. Después, según [DISENO-Y-VISUALIZACION §Orden propuesto](product/DISENO-Y-VISUALIZACION.md): spike 6 ampliado (Chromium con perfil persistente, captura y extracción de estilos), `DESIGN.md` de Rascal, trazas OTel al lanzar servicios.
+1. **Check obligatorio sobre la huella** (SPEC-004, ADR-006): ejecutar el check en el worktree con el intento bloqueado y cerrar solo si la huella no cambió desde la revisión.
+2. **Claude en el panel** con el mismo intento: extraer un contrato `AgentAdapter` común a `codex.rs` y `claude.rs` (MEJORAS §1). Política en Windows: modo `default`, aviso de "sin sandbox" (SPIKE-05).
+3. **Comprobar `model/list` al abrir la sesión de Codex** y avisar si el modelo configurado no está disponible.
+4. **`canResume` solo tras el primer turno.** Un hilo sin turnos no tiene rollout y `thread/resume` falla (SPEC-003, hallazgo 4): hoy el botón dice "Reanudar" y acaba en conversación nueva con aviso.
+5. Después, según [DISENO-Y-VISUALIZACION §Orden propuesto](product/DISENO-Y-VISUALIZACION.md): spike 6 ampliado (Chromium con perfil persistente, captura y extracción de estilos), `DESIGN.md` de Rascal, trazas OTel al lanzar servicios.
 
 ## Cómo probar en la app sin tocar repos reales
 

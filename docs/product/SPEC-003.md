@@ -64,11 +64,26 @@ El panel muestra un selector con los intentos del proyecto (nombre, tarea, estad
 
 Verificado en la app con `ui-lab` y dos intentos: selector con los dos, cambio a A-1 y **Reanudar** abrió Codex en el worktree de A-1 (A-1 `active`, B-2 `stopped`); selector deshabilitado con la sesión abierta y `attempt_select` rechazado; tras cerrar, vuelta a B-2; intento de otro proyecto rechazado en `attempt_select` y `agent_start`.
 
+### Visor de diff (2026-12-17)
+
+En la lista de **Cambios**, cada archivo abre su diff en el panel, en lugar de la conversación (que conserva su scroll). CodeMirror 6 con `@codemirror/merge` (ADR-007): vista unificada (`unifiedMergeView`) o lado a lado (`MergeView`), recordada en `localStorage`; solo lectura, tramos sin cambios plegados, resaltado de sintaxis por nombre de archivo (`@codemirror/language-data`, carga a pedido). El visor entero se carga con `React.lazy`: CodeMirror no entra en el bundle principal.
+
+Datos: `attempt_file(project, path)` → `git::file_pair` (`FilePair { original, modified, binary, eolOnly }`), con las mismas reglas que `review`:
+
+- La base sale de `git ls-tree` + `git cat-file blob` (sin `textconv` ni filtros): una entrada que no es `blob` o es un enlace (`120000`) se rechaza.
+- El lado del worktree rechaza enlaces, entradas especiales y rutas que resuelven fuera del worktree.
+- La ruta debe ser relativa y sin `..` ni raíz. Límite de 2 MiB por lado (`FILE_VIEW_LIMIT`).
+- Binario (bytes nulos en algún lado): no se muestra como texto. Si los lados solo difieren en CRLF/LF, se avisa en vez de pintar todo el archivo cambiado.
+
+El visor muestra el archivo **actual**, no el estado de la revisión: si el agente sigue editando, **Recargar** lo vuelve a leer. La huella de la revisión sigue siendo la que vale para el check (SPEC-004).
+
+Verificado en la app con `ui-lab`: modificado (`long.cjs`, sintaxis JS, unificado y lado a lado), nuevo (`util.ts`), borrado (`hello.txt`) y binario (`logo.bin`). Test `file_pair_reads_both_sides_and_refuses_unsafe_paths`.
+
 4. **Un hilo sin turnos no se puede reanudar.** Codex no escribe el rollout hasta el primer turno: `thread/resume` falla con `no rollout found for thread id …` y Rascal abre un hilo nuevo con aviso. `canResume` debería exigir al menos un turno, o guardar `session_ref` solo tras el primero.
 
 Pendiente:
 
-- Visor de diff (CodeMirror merge, ADR-007) y check obligatorio sobre la huella (SPEC-004).
+- Check obligatorio sobre la huella (SPEC-004).
 - Comprobar `model/list` al abrir la sesión y avisar si el modelo configurado no está disponible.
 - `canResume` solo con hilos que tuvieron al menos un turno (hallazgo 4).
 - Adaptador de Claude en el panel con el mismo intento (MEJORAS §1).
