@@ -9,6 +9,7 @@ use tauri::ipc::{Channel, InvokeBody, InvokeResponseBody, Request, Response};
 use tauri::{AppHandle, Manager, RunEvent, State};
 
 mod agent;
+mod checks;
 mod services;
 
 #[derive(Clone, Serialize)]
@@ -38,6 +39,9 @@ struct Project {
     shell: Option<String>,
     #[serde(default)]
     services: Vec<services::ServiceConfig>,
+    /// Check obligatorio para cerrar intentos (SPEC-004).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    check: Option<checks::CheckConfig>,
 }
 
 /// Último scrollback serializado por xterm para cada panel. Se escribe en disco al
@@ -166,7 +170,7 @@ fn load_projects(app: &AppHandle) -> Result<Vec<Project>, String> {
     if let Ok(raw) = std::fs::read_to_string(&path) {
         return serde_json::from_str(&raw).map_err(|e| format!("{}: {e}", path.display()));
     }
-    let seed = vec![Project { id: "rascal".into(), name: "Rascal".into(), root: repo_root(), shell: None, services: vec![] }];
+    let seed = vec![Project { id: "rascal".into(), name: "Rascal".into(), root: repo_root(), shell: None, services: vec![], check: None }];
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
@@ -254,6 +258,7 @@ pub fn run() {
         .manage(Scrollback::default())
         .manage(rascal_core::process::Supervisor::new())
         .manage(agent::Agents::default())
+        .manage(checks::Checks::default())
         .setup(|app| {
             // Registro de intentos y procesos de agentes que una ejecución anterior no confirmó como detenidos.
             let handle = app.handle().clone();
@@ -288,6 +293,10 @@ pub fn run() {
             agent::attempt_select,
             agent::attempt_review,
             agent::attempt_file,
+            checks::check_status,
+            checks::check_run,
+            checks::check_cancel,
+            checks::attempt_close,
             window_vibrancy
         ])
         .build(tauri::generate_context!())

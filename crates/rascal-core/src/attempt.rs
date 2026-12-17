@@ -5,10 +5,16 @@
 //!
 //! ```text
 //! creating ─▶ ready ─▶ active ─▶ stopped ─▶ active … (otra sesión en el mismo worktree)
-//!    │                   │
-//!    ▼                   ▼
-//!  failed             blocked ─(reconcile confirmado)─▶ stopped
+//!    │          │        │          │
+//!    ▼          └────────┼─────▶ checking ─▶ stopped ─(cierre aprobado)─▶ closed
+//!  failed                ▼          │
+//!                     blocked ◀─────┘ (detención sin confirmar)
+//!                        └─(reconcile confirmado)─▶ stopped
 //! ```
+//!
+//! - `checking`: corre el check obligatorio (SPEC-004, [`crate::check`]). Reserva el worktree
+//!   igual que `active`: ni agente ni otro check hasta que termine.
+//! - `closed`: cierre aprobado con evidencia. No admite más sesiones ni checks.
 //!
 //! - `active` se escribe **antes** de lanzar el agente (SPEC-002): si Rascal cae, el intento
 //!   queda marcado y el registro de procesos (`ledger`) dice qué terminar.
@@ -46,6 +52,10 @@ pub enum AttemptState {
     Blocked,
     /// No se pudo crear el worktree.
     Failed,
+    /// Corre el check obligatorio en el worktree.
+    Checking,
+    /// Cierre aprobado: check pasado sobre la huella vigente y aprobación humana.
+    Closed,
 }
 
 impl AttemptState {
@@ -57,6 +67,8 @@ impl AttemptState {
             AttemptState::Stopped => "stopped",
             AttemptState::Blocked => "blocked",
             AttemptState::Failed => "failed",
+            AttemptState::Checking => "checking",
+            AttemptState::Closed => "closed",
         }
     }
 
@@ -67,13 +79,15 @@ impl AttemptState {
             "active" => AttemptState::Active,
             "stopped" => AttemptState::Stopped,
             "blocked" => AttemptState::Blocked,
+            "checking" => AttemptState::Checking,
+            "closed" => AttemptState::Closed,
             _ => AttemptState::Failed,
         }
     }
 
     /// El worktree está reservado: no se puede abrir otra sesión ni ejecutar checks.
     pub fn locked(self) -> bool {
-        matches!(self, AttemptState::Active | AttemptState::Blocked)
+        matches!(self, AttemptState::Active | AttemptState::Blocked | AttemptState::Checking)
     }
 }
 
@@ -144,10 +158,34 @@ const SCHEMA: &[&str] = &[
         UNIQUE (project, name)
     );
     CREATE INDEX attempts_project ON attempts(project, id);",
+    // v2: check obligatorio y cierre con evidencia (SPEC-004).
+    "CREATE TABLE checks (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        attempt_id INTEGER NOT NULL REFERENCES attempts(id),
+        definition_hash TEXT NOT NULL,
+        command TEXT NOT NULL,
+        fingerprint_before TEXT NOT NULL,
+        fingerprint_after TEXT,
+        state TEXT NOT NULL,
+        exit_code INTEGER,
+        output TEXT NOT NULL DEFAULT '',
+        note TEXT,
+        started_at INTEGER NOT NULL,
+        duration_ms INTEGER
+    );
+    CREATE INDEX checks_attempt ON checks(attempt_id, id);
+    CREATE TABLE closures (
+        attempt_id INTEGER PRIMARY KEY REFERENCES attempts(id),
+        check_id INTEGER NOT NULL REFERENCES checks(id),
+        fingerprint TEXT NOT NULL,
+        diff TEXT NOT NULL,
+        files TEXT NOT NULL,
+        approved_at INTEGER NOT NULL
+    );",
 ];
 
 pub struct Attempts {
-    conn: Mutex<Connection>,
+    pub(crate) conn: Mutex<Connection>,
     /// Carpeta de los registros de procesos: `<datos>/attempts/<id>.json`.
     ledgers: PathBuf,
     /// Carpeta raíz de los worktrees: `<raíz>/<proyecto>/<nombre>`.
@@ -192,7 +230,7 @@ fn attempt_from_row(r: &Row) -> rusqlite::Result<Attempt> {
     })
 }
 
-fn db_err(e: rusqlite::Error) -> String {
+pub(crate) fn db_err(e: rusqlite::Error) -> String {
     format!("base de datos: {e}")
 }
 
@@ -242,14 +280,14 @@ impl Attempts {
         rows.collect::<Result<_, _>>().map_err(db_err)
     }
 
-    fn set(&self, id: i64, state: AttemptState, note: Option<&str>) -> Result<(), String> {
+    pub(crate) fn set(&self, id: i64, state: AttemptState, note: Option<&str>) -> Result<(), String> {
         let conn = self.conn.lock().unwrap();
         conn.execute("UPDATE attempts SET state = ?2, note = ?3, updated_at = ?4 WHERE id = ?1", params![id, state.as_str(), note, now_ms()]).map_err(db_err)?;
         Ok(())
     }
 
     /// Cambia el estado solo si el actual es uno de `from`. Devuelve el intento actualizado.
-    fn transition(&self, id: i64, from: &[AttemptState], to: AttemptState, note: Option<&str>) -> Result<Attempt, String> {
+    pub(crate) fn transition(&self, id: i64, from: &[AttemptState], to: AttemptState, note: Option<&str>) -> Result<Attempt, String> {
         {
             let conn = self.conn.lock().unwrap();
             let list = from.iter().map(|s| format!("'{}'", s.as_str())).collect::<Vec<_>>().join(",");
@@ -262,6 +300,8 @@ impl Attempts {
                 return Err(match current.state {
                     AttemptState::Active => "el intento ya tiene un agente trabajando".to_string(),
                     AttemptState::Blocked => format!("el intento está bloqueado: {}", current.note.as_deref().unwrap_or("detención sin confirmar")),
+                    AttemptState::Checking => "hay un check en curso en el intento".to_string(),
+                    AttemptState::Closed => "el intento ya está cerrado".to_string(),
                     s => format!("el intento está en estado {s:?} y no admite esta acción"),
                 });
             }
@@ -354,7 +394,10 @@ impl Attempts {
                 Ok(_) => (AttemptState::Ready, Some("Creación completada tras una interrupción.".to_string())),
                 Err(e) => (AttemptState::Failed, Some(e)),
             },
-            AttemptState::Active | AttemptState::Blocked => {
+            AttemptState::Active | AttemptState::Blocked | AttemptState::Checking => {
+                if a.state == AttemptState::Checking {
+                    self.interrupt_checks(id, "Rascal se cerró durante el check.")?;
+                }
                 let confirmed = self.reconcile_ledger(id);
                 match confirmed {
                     Ok(true) => {
@@ -391,10 +434,10 @@ impl Attempts {
         Ok(true)
     }
 
-    /// Al arrancar Rascal: ninguna sesión está viva, así que todo `active`, `blocked` o
-    /// `creating` viene de la ejecución anterior.
+    /// Al arrancar Rascal: ninguna sesión ni check está vivo, así que todo `active`,
+    /// `blocked`, `checking` o `creating` viene de la ejecución anterior.
     pub fn reconcile_all(&self) -> Vec<Reconciled> {
-        let pending = self.with_state(&[AttemptState::Creating, AttemptState::Active, AttemptState::Blocked]).unwrap_or_default();
+        let pending = self.with_state(&[AttemptState::Creating, AttemptState::Active, AttemptState::Blocked, AttemptState::Checking]).unwrap_or_default();
         pending.into_iter().filter_map(|a| self.reconcile(a.id).ok()).collect()
     }
 

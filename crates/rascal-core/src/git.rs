@@ -312,7 +312,7 @@ pub struct FilePair {
 }
 
 /// Una ruta relativa al repo, sin `..`, raíz ni prefijos de unidad.
-fn plain_relative(path: &str) -> bool {
+pub(crate) fn plain_relative(path: &str) -> bool {
     use std::path::Component;
     !path.is_empty() && Path::new(path).components().all(|c| matches!(c, Component::Normal(_)))
 }
@@ -370,8 +370,8 @@ pub fn file_pair(worktree: &Path, base: &str, path: &str) -> Result<FilePair, St
     }
 
     let raw_differ = original != modified;
-    let (original, bin_a) = original.map(view_text).map_or((None, false), |(t, b)| (t, b));
-    let (modified, bin_b) = modified.map(view_text).map_or((None, false), |(t, b)| (t, b));
+    let (original, bin_a) = original.map(view_text).unwrap_or((None, false));
+    let (modified, bin_b) = modified.map(view_text).unwrap_or((None, false));
     let lf = |t: Option<String>| t.map(|t| t.replace("\r\n", "\n"));
     let (original, modified) = (lf(original), lf(modified));
     let eol_only = raw_differ && original.is_some() && original == modified;

@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { FileDiff, FilePen, GitBranch, Play, Plus, Power, SendHorizontal, ShieldAlert, Sparkles, Square, TerminalSquare } from "lucide-react";
 import { listProjects, type Project } from "../projects";
+import { CheckBar } from "./CheckBar";
 import { isOpen, stateLabel, useAgents, type AgentState, type Approval, type Attempt, type Item, type Review } from "./store";
 
 const PROJECT_KEY = "rascal.agent.project";
@@ -95,6 +96,8 @@ const ATTEMPT_STATE: Record<Attempt["state"], string> = {
   stopped: "libre",
   blocked: "bloqueado",
   failed: "error",
+  checking: "check en curso",
+  closed: "cerrado",
 };
 
 const CHANGE_MARK: Record<Review["files"][number]["kind"], string> = {
@@ -145,7 +148,7 @@ function AttemptBar({
           value={attempt.id}
           disabled={locked}
           aria-label="Intento"
-          title={locked ? "Cierra la sesión para cambiar de intento" : "Cambiar de intento"}
+          title={locked ? "Cierra la sesión o espera al check para cambiar de intento" : "Cambiar de intento"}
           onFocus={onRefresh}
           onChange={(e) => onSelect(Number(e.target.value))}
         >
@@ -338,13 +341,13 @@ export function AgentPanel() {
             <button className="tb-btn" disabled={!project} title="Worktree y rama nuevos desde una base" onClick={() => setCreating((c) => !c)}>
               <GitBranch size={12} /> Nuevo intento
             </button>
-            {attempt && session?.canResume && state?.state !== "blocked" && (
+            {attempt && attempt.state !== "closed" && session?.canResume && state?.state !== "blocked" && (
               <button className="tb-btn" title="Mismo worktree, conversación sin el contexto anterior" onClick={() => project && void start(project, "newThread")}>
                 <Plus size={12} /> Nueva conversación
               </button>
             )}
-            {attempt && (
-              <button className="tb-btn" disabled={!project} onClick={() => project && void start(project, session?.canResume ? "resume" : "newThread")}>
+            {attempt && attempt.state !== "closed" && (
+              <button className="tb-btn" disabled={!project || attempt.state === "checking"} onClick={() => project && void start(project, session?.canResume ? "resume" : "newThread")}>
                 <Play size={12} /> {state?.state === "blocked" ? "Reintentar" : session?.canResume ? "Reanudar" : "Abrir sesión"}
               </button>
             )}
@@ -369,7 +372,7 @@ export function AgentPanel() {
         <AttemptBar
           attempt={attempt}
           attempts={attempts}
-          locked={!canStart}
+          locked={!canStart || attempt.state === "checking"}
           review={review}
           openFile={diffPath}
           onOpenFile={(p) => setDiffPath((cur) => (cur === p ? null : p))}
@@ -378,6 +381,7 @@ export function AgentPanel() {
           onRefresh={refreshAttempts}
         />
       )}
+      {attempt && project && <CheckBar project={project} attempt={attempt} />}
 
       {diffPath && project && (
         <Suspense fallback={<div className="ag-diff" />}>

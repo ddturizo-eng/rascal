@@ -43,7 +43,7 @@ export interface Attempt {
   baseCommit: string;
   branch: string;
   worktree: string;
-  state: "creating" | "ready" | "active" | "stopped" | "blocked" | "failed";
+  state: "creating" | "ready" | "active" | "stopped" | "blocked" | "failed" | "checking" | "closed";
   sessionRef: string | null;
   note: string | null;
   createdAt: number;

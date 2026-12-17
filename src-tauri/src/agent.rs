@@ -161,13 +161,25 @@ impl Agents {
         self.emit(AgentEvent::Delta { project: project.into(), rev, item_id: item_id.into(), delta: delta.into() });
     }
 
-    fn attempts(&self) -> Result<Arc<Attempts>, String> {
+    pub(crate) fn attempts(&self) -> Result<Arc<Attempts>, String> {
         self.attempts.get().cloned().ok_or_else(|| "el registro de intentos no está disponible".to_string())
     }
 
     /// Pone el intento en la vista y recalcula si hay conversación para reanudar.
     fn show_attempt(&self, project: &str, attempt: Attempt) {
         self.update(project, |s| set_attempt(s, attempt));
+    }
+
+    /// Id del intento que muestra el panel del proyecto.
+    pub(crate) fn shown_attempt(&self, project: &str) -> Option<i64> {
+        self.sessions.lock().unwrap().get(project).and_then(|s| s.view.attempt.as_ref().map(|a| a.id))
+    }
+
+    /// Actualiza el intento en la vista solo si sigue siendo el que se muestra.
+    pub(crate) fn refresh_attempt(&self, project: &str, attempt: Attempt) {
+        if self.shown_attempt(project) == Some(attempt.id) {
+            self.show_attempt(project, attempt);
+        }
     }
 
     fn server(&self, project: &str) -> Result<(Arc<AppServer>, String), String> {
@@ -545,11 +557,13 @@ fn open_session(app: &AppHandle, agents: &Agents, project: &str, mode: Mode, att
     };
 
     // 1. El intento: el pedido, el que muestra el panel, el último del proyecto, o uno nuevo.
-    let usable = |a: &Attempt| !matches!(a.state, AttemptState::Failed | AttemptState::Creating);
+    let usable = |a: &Attempt| !matches!(a.state, AttemptState::Failed | AttemptState::Creating | AttemptState::Closed);
     let chosen = match attempt.or(shown) {
         Some(id) if mode != Mode::NewAttempt => match store.get(id) {
             Ok(a) if a.project != project => return fail(format!("el intento {} no es de este proyecto", a.name)),
             Ok(a) if usable(&a) => Some(a),
+            // No abrir en silencio otro intento que el que se ve.
+            Ok(a) if a.state == AttemptState::Closed => return fail(format!("el intento {} está cerrado: crea uno nuevo", a.name)),
             // Pedido explícito de un intento que no sirve: error. Si solo era el mostrado, el último.
             Ok(a) if attempt.is_some() => return fail(format!("el intento {} no se puede abrir (estado {:?})", a.name, a.state)),
             Err(e) if attempt.is_some() => return fail(e),
@@ -753,6 +767,9 @@ pub fn attempt_select(agents: State<'_, Agents>, project: String, id: i64) -> Re
             }
             if s.view.attempt.as_ref().is_some_and(|a| a.id == id) {
                 return Ok(());
+            }
+            if s.view.attempt.as_ref().is_some_and(|a| a.state == AttemptState::Checking) {
+                return Err("espera a que termine el check antes de cambiar de intento".into());
             }
         }
     }

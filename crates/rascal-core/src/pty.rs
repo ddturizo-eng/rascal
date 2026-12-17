@@ -475,8 +475,14 @@ mod tests {
         // Historial solo en memoria: la prueba no escribe en el historial del usuario.
         send("Set-PSReadLineOption -HistorySaveStyle SaveNothing -PredictionSource History -PredictionViewStyle InlineView\r");
         send("echo rascal-pred-$(40+2)\r");
-        // Con sugerencia: Tab la acepta y se ejecuta de nuevo.
+        wait_for(&out, "rascal-pred-42", Duration::from_secs(20));
+        // Con sugerencia: Tab la acepta y se ejecuta de nuevo. Con la máquina cargada la
+        // predicción tarda en pintarse: se espera a verla (`ed-$(` aparece una segunda vez).
         send("echo rascal-pr");
+        let start = Instant::now();
+        while String::from_utf8_lossy(&out.lock().unwrap()).matches("ed-$(").count() < 2 && start.elapsed() < Duration::from_secs(20) {
+            thread::sleep(Duration::from_millis(100));
+        }
         send("\t");
         send("\r");
         // Sin sugerencia: Tab completa el nombre del cmdlet.

@@ -121,6 +121,14 @@ impl Contained {
         self.pid
     }
 
+    /// Código de salida si el proceso raíz ya terminó (`Some(None)`: terminó sin código).
+    pub fn try_wait(&self) -> Option<Option<i32>> {
+        match self.child.lock().unwrap().try_wait() {
+            Ok(Some(status)) => Some(status.code()),
+            _ => None,
+        }
+    }
+
     /// Descendientes vistos fuera del Job hasta ahora.
     #[cfg(windows)]
     pub fn strays(&self) -> Vec<crate::job::ProcId> {
