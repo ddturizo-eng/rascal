@@ -227,9 +227,9 @@ function NewAttemptForm({ onCreate, onClose }: { onCreate: (task: string, base: 
   const [base, setBase] = useState("");
   const [agent, setAgent] = useState<AgentKind>(() => {
     try {
-      return localStorage.getItem(AGENT_KEY) === "claude" ? "claude" : "codex";
+      return localStorage.getItem(AGENT_KEY) === "codex" ? "codex" : "claude";
     } catch {
-      return "codex";
+      return "claude";
     }
   });
   return (

@@ -335,12 +335,13 @@ pub fn agent_list(agents: State<'_, Agents>) -> Vec<SessionView> {
 /// Abre la sesión. `mode`: `resume` (mismo intento y conversación), `newThread` (mismo
 /// intento, conversación nueva) o `newAttempt` (worktree y rama nuevos desde `base`).
 /// `attempt` elige el intento con `resume` y `newThread`; sin él, el que muestra el panel.
-/// `agent` (`codex` o `claude`) solo cuenta con `newAttempt`: los demás usan el del intento.
+/// `agent` (`claude`, por defecto, o `codex`) solo cuenta con `newAttempt`: los demás usan el
+/// del intento.
 /// Tarda unos segundos: corre fuera del hilo principal.
 #[tauri::command(async)]
 #[allow(clippy::too_many_arguments)]
 pub fn agent_start(app: AppHandle, agents: State<'_, Agents>, project: String, mode: String, attempt: Option<i64>, agent: Option<String>, task: Option<String>, base: Option<String>) -> Result<(), String> {
-    let agent = AgentKind::parse(agent.as_deref().unwrap_or("codex"))?;
+    let agent = AgentKind::parse(agent.as_deref().unwrap_or("claude"))?;
     let mode = match mode.as_str() {
         "resume" => Mode::Resume,
         "newThread" => Mode::NewThread,
@@ -362,7 +363,7 @@ struct NewOptions {
 
 impl NewOptions {
     fn none() -> Self {
-        NewOptions { agent: AgentKind::Codex, task: None, base: None }
+        NewOptions { agent: AgentKind::Claude, task: None, base: None }
     }
 }
 

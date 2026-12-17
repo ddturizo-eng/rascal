@@ -14,7 +14,8 @@ export type AgentState =
 
 export type AgentKind = "codex" | "claude";
 
-export const AGENT_LABEL: Record<AgentKind, string> = { codex: "Codex", claude: "Claude" };
+/** Claude primero: es el agente por defecto (la suscripción en uso). */
+export const AGENT_LABEL: Record<AgentKind, string> = { claude: "Claude", codex: "Codex" };
 
 export function agentLabel(agent: string | undefined): string {
   return AGENT_LABEL[agent as AgentKind] ?? "Agente";
