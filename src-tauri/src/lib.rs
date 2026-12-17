@@ -285,6 +285,7 @@ pub fn run() {
             agent::agent_cancel,
             agent::agent_stop,
             agent::attempt_list,
+            agent::attempt_select,
             agent::attempt_review,
             window_vibrancy
         ])

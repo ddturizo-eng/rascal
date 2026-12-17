@@ -503,9 +503,10 @@ pub fn agent_list(agents: State<'_, Agents>) -> Vec<SessionView> {
 
 /// Abre la sesión. `mode`: `resume` (mismo intento y conversación), `newThread` (mismo
 /// intento, conversación nueva) o `newAttempt` (worktree y rama nuevos desde `base`).
+/// `attempt` elige el intento con `resume` y `newThread`; sin él, el que muestra el panel.
 /// Tarda unos segundos: corre fuera del hilo principal.
 #[tauri::command(async)]
-pub fn agent_start(app: AppHandle, agents: State<'_, Agents>, project: String, mode: String, task: Option<String>, base: Option<String>) -> Result<(), String> {
+pub fn agent_start(app: AppHandle, agents: State<'_, Agents>, project: String, mode: String, attempt: Option<i64>, task: Option<String>, base: Option<String>) -> Result<(), String> {
     let mode = match mode.as_str() {
         "resume" => Mode::Resume,
         "newThread" => Mode::NewThread,
@@ -515,7 +516,7 @@ pub fn agent_start(app: AppHandle, agents: State<'_, Agents>, project: String, m
     if mode != Mode::Resume {
         agents.update(&project, |s| s.view.items.clear());
     }
-    open_session(&app, &agents, &project, mode, task, base)
+    open_session(&app, &agents, &project, mode, attempt, task, base)
 }
 
 fn project_root(app: &AppHandle, project: &str) -> Result<PathBuf, String> {
@@ -523,18 +524,19 @@ fn project_root(app: &AppHandle, project: &str) -> Result<PathBuf, String> {
     Ok(PathBuf::from(&projects.iter().find(|p| p.id == project).ok_or_else(|| format!("proyecto {project} no existe"))?.root))
 }
 
-/// Elige el intento (el último del proyecto o uno nuevo), lo reserva y abre el App Server en
-/// su worktree. Con `Mode::Resume`, reanuda el hilo guardado; si no se puede, abre uno nuevo
-/// y lo avisa.
-fn open_session(app: &AppHandle, agents: &Agents, project: &str, mode: Mode, task: Option<String>, base: Option<String>) -> Result<(), String> {
+/// Elige el intento (`attempt`, si no el que muestra el panel, si no el último del proyecto,
+/// o uno nuevo), lo reserva y abre el App Server en su worktree. Con `Mode::Resume`, reanuda
+/// el hilo guardado; si no se puede, abre uno nuevo y lo avisa.
+fn open_session(app: &AppHandle, agents: &Agents, project: &str, mode: Mode, attempt: Option<i64>, task: Option<String>, base: Option<String>) -> Result<(), String> {
     let project = project.to_string();
-    {
+    let shown = {
         let mut sessions = agents.sessions.lock().unwrap();
         let s = sessions.entry(project.clone()).or_insert_with(|| Session::new(&project));
         if matches!(s.view.state, AgentState::Starting | AgentState::Stopping) || s.server.is_some() {
             return Err("la sesión ya está activa".into());
         }
-    }
+        s.view.attempt.as_ref().map(|a| a.id)
+    };
     let store = agents.attempts()?;
     agents.update(&project, |s| s.view.state = AgentState::Starting);
     let fail = |error: String| {
@@ -542,8 +544,23 @@ fn open_session(app: &AppHandle, agents: &Agents, project: &str, mode: Mode, tas
         Err(error)
     };
 
-    // 1. El intento: el último del proyecto, o uno nuevo.
-    let latest = store.list(&project)?.into_iter().find(|a| !matches!(a.state, AttemptState::Failed | AttemptState::Creating));
+    // 1. El intento: el pedido, el que muestra el panel, el último del proyecto, o uno nuevo.
+    let usable = |a: &Attempt| !matches!(a.state, AttemptState::Failed | AttemptState::Creating);
+    let chosen = match attempt.or(shown) {
+        Some(id) if mode != Mode::NewAttempt => match store.get(id) {
+            Ok(a) if a.project != project => return fail(format!("el intento {} no es de este proyecto", a.name)),
+            Ok(a) if usable(&a) => Some(a),
+            // Pedido explícito de un intento que no sirve: error. Si solo era el mostrado, el último.
+            Ok(a) if attempt.is_some() => return fail(format!("el intento {} no se puede abrir (estado {:?})", a.name, a.state)),
+            Err(e) if attempt.is_some() => return fail(e),
+            _ => None,
+        },
+        _ => None,
+    };
+    let latest = match chosen {
+        Some(a) => Some(a),
+        None => store.list(&project)?.into_iter().find(usable),
+    };
     let attempt = match (mode, latest) {
         (Mode::NewAttempt, _) | (_, None) => {
             let repo = match project_root(app, &project) {
@@ -706,7 +723,7 @@ pub fn agent_cancel(app: AppHandle, agents: State<'_, Agents>, project: String) 
     if !confirmed {
         return Err("no se pudo confirmar la detención".into());
     }
-    open_session(&app, &agents, &project, Mode::Resume, None, None)
+    open_session(&app, &agents, &project, Mode::Resume, None, None, None)
 }
 
 #[tauri::command(async)]
@@ -718,6 +735,39 @@ pub fn agent_stop(agents: State<'_, Agents>, project: String) {
 #[tauri::command]
 pub fn attempt_list(agents: State<'_, Agents>, project: String) -> Result<Vec<Attempt>, String> {
     agents.attempts()?.list(&project)
+}
+
+/// Muestra otro intento del proyecto en el panel, sin abrir sesión. Solo sin sesión activa:
+/// el intento abierto tiene el worktree reservado y la conversación en curso.
+#[tauri::command]
+pub fn attempt_select(agents: State<'_, Agents>, project: String, id: i64) -> Result<(), String> {
+    let attempt = agents.attempts()?.get(id)?;
+    if attempt.project != project {
+        return Err(format!("el intento {} no es de este proyecto", attempt.name));
+    }
+    {
+        let sessions = agents.sessions.lock().unwrap();
+        if let Some(s) = sessions.get(&project) {
+            if s.server.is_some() || matches!(s.view.state, AgentState::Starting | AgentState::Stopping) {
+                return Err("cierra la sesión antes de cambiar de intento".into());
+            }
+            if s.view.attempt.as_ref().is_some_and(|a| a.id == id) {
+                return Ok(());
+            }
+        }
+    }
+    let state = match attempt.state {
+        AttemptState::Blocked => AgentState::Blocked { reason: attempt.note.clone().unwrap_or_else(|| "detención sin confirmar".into()) },
+        _ => AgentState::Closed,
+    };
+    agents.update(&project, |s| {
+        s.view.items.clear();
+        s.view.approvals.clear();
+        s.pending.clear();
+        s.view.state = state;
+        set_attempt(s, attempt);
+    });
+    Ok(())
 }
 
 /// Cambios del intento de la sesión frente a su commit base, con la huella del estado revisable.

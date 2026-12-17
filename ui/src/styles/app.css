@@ -204,6 +204,9 @@ html:not([data-bg="mica"]) .titlebar .status { display: none; }
 .ag-attempt { flex: none; display: flex; flex-direction: column; gap: 4px; padding: 5px 10px; border-bottom: 1px solid var(--s-border-subtle); }
 .ag-attempt-row { display: flex; align-items: center; gap: 8px; min-width: 0; color: var(--s-text-secondary); font: var(--s-type-meta); }
 .ag-attempt-row b { font: var(--s-type-body-strong); color: var(--s-text-primary); }
+.ag-attempt-pick { height: 22px; max-width: 40%; min-width: 0; padding: 0 4px; border: 0; border-radius: 6px; background: var(--s-fill-hover); color: var(--s-text-primary); font: var(--s-type-body-strong); text-overflow: ellipsis; }
+.ag-attempt-pick:focus-visible { outline: none; box-shadow: var(--s-focus-ring); }
+.ag-attempt-pick:disabled { background: transparent; cursor: default; appearance: none; }
 .ag-attempt-row code { font: var(--s-type-code); padding: 1px 6px; border-radius: var(--c-kbd-radius); background: var(--s-fill-hover); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .ag-attempt-row .spacer { flex: 1; }
 .ag-attempt-base { font: var(--s-type-meta); color: var(--s-text-tertiary); white-space: nowrap; }

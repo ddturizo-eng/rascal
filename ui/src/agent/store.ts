@@ -80,6 +80,10 @@ interface AgentsState {
   /** Último error de una acción, por proyecto. */
   errors: Record<string, string | undefined>;
   start: (project: string, mode: StartMode, task?: string, base?: string) => Promise<void>;
+  /** Intentos del proyecto, del más reciente al más antiguo. */
+  list: (project: string) => Promise<Attempt[]>;
+  /** Muestra otro intento en el panel (sin sesión abierta). */
+  select: (project: string, id: number) => Promise<void>;
   review: (project: string) => Promise<Review | null>;
   send: (project: string, text: string) => Promise<boolean>;
   decide: (project: string, requestId: string, decision: string) => Promise<void>;
@@ -128,7 +132,15 @@ export const useAgents = create<AgentsState>((set) => {
     sessions: {},
     errors: {},
     start: async (project, mode, task, base) =>
-      void (await run(project, () => invoke("agent_start", { project, mode, task: task ?? null, base: base ?? null }))),
+      void (await run(project, () => invoke("agent_start", { project, mode, attempt: null, task: task ?? null, base: base ?? null }))),
+    list: async (project) => {
+      let result: Attempt[] = [];
+      await run(project, async () => {
+        result = await invoke<Attempt[]>("attempt_list", { project });
+      });
+      return result;
+    },
+    select: async (project, id) => void (await run(project, () => invoke("attempt_select", { project, id }))),
     review: async (project) => {
       let result: Review | null = null;
       await run(project, async () => {

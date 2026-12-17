@@ -103,13 +103,52 @@ const CHANGE_MARK: Record<Review["files"][number]["kind"], string> = {
   untracked: "N",
 };
 
-/** Barra del intento: rama, base y estado del worktree, con la lista de cambios a pedido. */
-function AttemptBar({ attempt, review, onReview }: { attempt: Attempt; review: Review | null; onReview: () => void }) {
+/** Intentos que se pueden abrir: los que fallaron al crearse o siguen creándose no. */
+function selectable(a: Attempt) {
+  return a.state !== "failed" && a.state !== "creating";
+}
+
+/** Barra del intento: selector, rama, base y estado del worktree, con la lista de cambios a pedido. */
+function AttemptBar({
+  attempt,
+  attempts,
+  locked,
+  review,
+  onReview,
+  onSelect,
+  onRefresh,
+}: {
+  attempt: Attempt;
+  attempts: Attempt[];
+  /** Hay sesión abierta: no se cambia de intento hasta cerrarla. */
+  locked: boolean;
+  review: Review | null;
+  onReview: () => void;
+  onSelect: (id: number) => void;
+  onRefresh: () => void;
+}) {
+  // La lista puede ir por detrás de la vista (intento recién creado): el actual siempre está.
+  const options = attempts.some((a) => a.id === attempt.id) ? attempts : [attempt, ...attempts];
   return (
     <div className="ag-attempt">
       <div className="ag-attempt-row" title={attempt.worktree}>
         <GitBranch size={12} />
-        <b>{attempt.name}</b>
+        <select
+          className="ag-attempt-pick"
+          value={attempt.id}
+          disabled={locked}
+          aria-label="Intento"
+          title={locked ? "Cierra la sesión para cambiar de intento" : "Cambiar de intento"}
+          onFocus={onRefresh}
+          onChange={(e) => onSelect(Number(e.target.value))}
+        >
+          {options.map((a) => (
+            <option key={a.id} value={a.id} disabled={!selectable(a)}>
+              {a.name}
+              {a.task ? ` · ${a.task}` : ""} · {ATTEMPT_STATE[a.state]}
+            </option>
+          ))}
+        </select>
         <code>{attempt.branch}</code>
         <span className="ag-attempt-base">
           desde {attempt.baseRef} · {attempt.baseCommit.slice(0, 7)}
@@ -178,13 +217,27 @@ export function AgentPanel() {
   const [draft, setDraft] = useState("");
   const session = useAgents((s) => (project ? s.sessions[project] : undefined));
   const error = useAgents((s) => (project ? s.errors[project] : undefined));
-  const { start, send, decide, cancel, stop, review: loadReview } = useAgents.getState();
+  const { start, send, decide, cancel, stop, review: loadReview, list: listAttempts, select: selectAttempt } = useAgents.getState();
+  const [attempts, setAttempts] = useState<Attempt[]>([]);
   const [creating, setCreating] = useState(false);
   const [review, setReview] = useState<Review | null>(null);
   const attempt = session?.attempt ?? null;
 
   // La lista de cambios es de un intento concreto: se descarta al cambiar de intento o proyecto.
   useEffect(() => setReview(null), [attempt?.id, project]);
+
+  // Proyecto actual, para descartar respuestas de un proyecto que ya no se muestra.
+  const projectRef = useRef(project);
+  projectRef.current = project;
+  const refreshAttempts = () => {
+    if (!project) return;
+    const p = project;
+    void listAttempts(p).then((l) => {
+      if (projectRef.current === p) setAttempts(l);
+    });
+  };
+  // Se recarga al cambiar de proyecto, de intento o de estado del intento mostrado.
+  useEffect(refreshAttempts, [project, attempt?.id, attempt?.state]);
 
   const toggleReview = async () => {
     if (!project) return;
@@ -293,7 +346,17 @@ export function AgentPanel() {
           }}
         />
       )}
-      {attempt && <AttemptBar attempt={attempt} review={review} onReview={() => void toggleReview()} />}
+      {attempt && (
+        <AttemptBar
+          attempt={attempt}
+          attempts={attempts}
+          locked={!canStart}
+          review={review}
+          onReview={() => void toggleReview()}
+          onSelect={(id) => project && void selectAttempt(project, id)}
+          onRefresh={refreshAttempts}
+        />
+      )}
 
       <div
         className="ag-list"
