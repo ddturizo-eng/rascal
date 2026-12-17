@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Channel, invoke } from "@tauri-apps/api/core";
-import { CircleCheck, Lock, Play, ScrollText, ShieldCheck, Square } from "lucide-react";
+import { CircleCheck, Lock, Pencil, Play, ScrollText, ShieldCheck, Square } from "lucide-react";
 import type { Attempt } from "./store";
 
 /** Espejo de `rascal_core::check::CheckRun`. */
@@ -19,9 +19,18 @@ interface CheckRun {
   durationMs: number | null;
 }
 
+/** Espejo de `CheckConfig`: el check tal como está en `projects.json`. */
+interface CheckConfig {
+  program: string;
+  args: string[];
+  cwd: string | null;
+  env: Record<string, string>;
+  timeoutSecs: number | null;
+}
+
 interface CheckInfo {
   attemptId: number;
-  configured: { command: string; definitionHash: string; timeoutSecs: number } | null;
+  configured: { config: CheckConfig; command: string; definitionHash: string; timeoutSecs: number } | null;
   running: boolean;
   status: {
     last: CheckRun | null;
@@ -46,6 +55,162 @@ const RUN_LABEL: Record<CheckRun["state"], string> = {
 /** Salida que se conserva en la vista mientras corre (como el núcleo). */
 const LIVE_LIMIT = 256 * 1024;
 
+const DEFAULT_TIMEOUT = 600;
+
+/**
+ * Parte una línea en argumentos sin shell: separa por espacios y agrupa con comillas simples o
+ * dobles. No hay escapes ni expansión (`\` queda tal cual, útil en rutas de Windows).
+ */
+export function splitArgs(line: string): string[] {
+  const out: string[] = [];
+  let cur = "";
+  let quote: string | null = null;
+  let has = false;
+  for (const ch of line) {
+    if (quote) {
+      if (ch === quote) quote = null;
+      else cur += ch;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+      has = true;
+    } else if (/\s/.test(ch)) {
+      if (has) out.push(cur);
+      cur = "";
+      has = false;
+    } else {
+      cur += ch;
+      has = true;
+    }
+  }
+  if (quote) throw new Error(`Falta cerrar la comilla ${quote}`);
+  if (has) out.push(cur);
+  return out;
+}
+
+/** Inversa de `splitArgs` para mostrar una definición guardada. */
+export function joinArgs(args: string[]): string {
+  return args.map((a) => (a === "" || /[\s"']/.test(a) ? (a.includes('"') ? `'${a}'` : `"${a}"`) : a)).join(" ");
+}
+
+function parseEnv(text: string): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const raw of text.split("\n")) {
+    const line = raw.trim();
+    if (!line) continue;
+    const eq = line.indexOf("=");
+    if (eq <= 0) throw new Error(`Variable sin "=": ${line}`);
+    env[line.slice(0, eq).trim()] = line.slice(eq + 1);
+  }
+  return env;
+}
+
+/** Editor del check del proyecto. Se guarda en `projects.json`; Rust lo valida. */
+function CheckEditor({
+  project,
+  initial,
+  onDone,
+}: {
+  project: string;
+  initial: CheckConfig | null;
+  onDone: (changed: boolean) => void;
+}) {
+  const [program, setProgram] = useState(initial?.program ?? "");
+  const [args, setArgs] = useState(joinArgs(initial?.args ?? []));
+  const [cwd, setCwd] = useState(initial?.cwd ?? "");
+  const [timeout, setTimeoutSecs] = useState(String(initial?.timeoutSecs ?? DEFAULT_TIMEOUT));
+  const [env, setEnv] = useState(
+    Object.entries(initial?.env ?? {})
+      .map(([k, v]) => `${k}=${v}`)
+      .join("\n"),
+  );
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  let parsed: CheckConfig | null = null;
+  let parseError: string | null = null;
+  try {
+    const secs = Number(timeout);
+    if (!Number.isInteger(secs) || secs <= 0) throw new Error("El límite debe ser un número entero de segundos");
+    parsed = { program: program.trim(), args: splitArgs(args), cwd: cwd.trim() || null, env: parseEnv(env), timeoutSecs: secs };
+  } catch (e) {
+    parseError = e instanceof Error ? e.message : String(e);
+  }
+
+  const save = async (check: CheckConfig | null) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await invoke("project_set_check", { project, check });
+      onDone(true);
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const preview = parsed && parsed.program ? `${joinArgs([parsed.program, ...parsed.args])}${parsed.cwd ? `  (en ${parsed.cwd})` : ""}` : null;
+
+  return (
+    <form
+      className="ag-check-editor"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (parsed) void save(parsed);
+      }}
+    >
+      <label>
+        <span>Programa</span>
+        <input value={program} onChange={(e) => setProgram(e.target.value)} placeholder="pnpm" spellCheck={false} autoFocus />
+      </label>
+      <label className="wide">
+        <span>Argumentos</span>
+        <input value={args} onChange={(e) => setArgs(e.target.value)} placeholder='test --run "con espacios"' spellCheck={false} />
+      </label>
+      <label>
+        <span>Carpeta</span>
+        <input value={cwd} onChange={(e) => setCwd(e.target.value)} placeholder="raíz del worktree" spellCheck={false} />
+      </label>
+      <label className="narrow">
+        <span>Límite (s)</span>
+        <input value={timeout} onChange={(e) => setTimeoutSecs(e.target.value)} inputMode="numeric" />
+      </label>
+      <label className="full">
+        <span>Variables</span>
+        <textarea value={env} onChange={(e) => setEnv(e.target.value)} placeholder="CI=1" rows={2} spellCheck={false} />
+      </label>
+      <div className="ag-check-editor-foot">
+        <span className={parseError || error ? "bad" : undefined}>
+          {parseError ??
+            error ??
+            (preview
+              ? `Se ejecutará: ${preview}. Sin shell: sin tuberías, comodines ni variables. Cambiarlo deja no vigentes los checks anteriores.`
+              : "Indica el programa.")}
+        </span>
+        <span className="spacer" />
+        {initial && (
+          <button
+            type="button"
+            className="tb-btn"
+            disabled={busy}
+            onClick={() => {
+              if (confirm("¿Quitar el check del proyecto? Sin check no se puede cerrar ningún intento.")) void save(null);
+            }}
+          >
+            Quitar
+          </button>
+        )}
+        <button type="button" className="tb-btn" onClick={() => onDone(false)}>
+          Cancelar
+        </button>
+        <button type="submit" className="tb-btn primary" disabled={busy || !parsed || !parsed.program}>
+          Guardar
+        </button>
+      </div>
+    </form>
+  );
+}
+
 function seconds(ms: number) {
   return ms < 10_000 ? `${(ms / 1000).toFixed(1)} s` : `${Math.round(ms / 1000)} s`;
 }
@@ -60,6 +225,7 @@ export function CheckBar({ project, attempt }: { project: string; attempt: Attem
   const [live, setLive] = useState<string | null>(null);
   const [runningHere, setRunningHere] = useState(false);
   const [showOutput, setShowOutput] = useState(false);
+  const [editing, setEditing] = useState(false);
   const [now, setNow] = useState(Date.now());
   const [startedAt, setStartedAt] = useState<number | null>(null);
   const outRef = useRef<HTMLPreElement>(null);
@@ -159,7 +325,7 @@ export function CheckBar({ project, attempt }: { project: string; attempt: Attem
   const blocked = attempt.state === "blocked" || attempt.state === "failed" || attempt.state === "creating";
 
   const runBlocker = !configured
-    ? "Configura el check del proyecto: campo `check` en projects.json"
+    ? "Configura el check del proyecto (lápiz)"
     : closed
       ? "El intento ya está cerrado"
       : sessionOpen
@@ -201,6 +367,17 @@ export function CheckBar({ project, attempt }: { project: string; attempt: Attem
           </span>
         )}
         <span className="spacer" />
+        {!running && (
+          <button
+            className={`tb-btn ${configured ? "icon" : ""} ${editing ? "on" : ""}`}
+            title={configured ? "Editar el check del proyecto" : "Configurar el check del proyecto"}
+            aria-label="Configurar el check"
+            onClick={() => setEditing((v) => !v)}
+          >
+            <Pencil size={12} />
+            {!configured && " Configurar"}
+          </button>
+        )}
         {(output || running) && (
           <button className={`tb-btn icon ${showOutput ? "on" : ""}`} title="Salida del check" onClick={() => setShowOutput((s) => !s)}>
             <ScrollText size={12} />
@@ -232,6 +409,17 @@ export function CheckBar({ project, attempt }: { project: string; attempt: Attem
           </button>
         )}
       </div>
+      {editing && !running && (
+        <CheckEditor
+          key={configured?.definitionHash ?? "nuevo"}
+          project={project}
+          initial={configured?.config ?? null}
+          onDone={(changed) => {
+            setEditing(false);
+            if (changed) void load();
+          }}
+        />
+      )}
       {running && <div className="ag-check-note">No edites el worktree mientras corre el check: cualquier cambio invalida el resultado.</div>}
       {detail && <div className="ag-check-note">{detail}</div>}
       {error && <div className="ag-check-note bad">{error}</div>}

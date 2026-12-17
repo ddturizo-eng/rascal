@@ -52,6 +52,39 @@ impl CheckSpec {
         git::sha256_hex(serde_json::to_string(self).unwrap_or_default().as_bytes())
     }
 
+    /// Límite máximo del check: 2 h.
+    pub const MAX_TIMEOUT_SECS: u64 = 7200;
+
+    /// Reglas de una definición guardable: programa sin rodeos de shell, carpeta relativa al
+    /// worktree y sin `..`, límite entre 1 s y [`Self::MAX_TIMEOUT_SECS`], variables con nombre válido.
+    pub fn validate(&self) -> Result<(), String> {
+        let program = self.program.trim();
+        if program.is_empty() {
+            return Err("falta el programa del check".into());
+        }
+        if program != self.program {
+            return Err("el programa no puede empezar ni terminar con espacios".into());
+        }
+        if let Some(c) = self.cwd.as_deref().filter(|c| !c.is_empty()) {
+            if !git::plain_relative(c) {
+                return Err(format!("la carpeta del check debe ser relativa al worktree y sin `..`: {c}"));
+            }
+        }
+        if self.timeout_secs == 0 || self.timeout_secs > Self::MAX_TIMEOUT_SECS {
+            return Err(format!("el límite debe estar entre 1 y {} segundos", Self::MAX_TIMEOUT_SECS));
+        }
+        for key in self.env.keys() {
+            let ok = !key.is_empty() && !key.starts_with(|c: char| c.is_ascii_digit()) && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+            if !ok {
+                return Err(format!("nombre de variable no válido: `{key}`"));
+            }
+        }
+        if self.args.iter().chain(self.env.values()).chain(std::iter::once(&self.program)).any(|s| s.contains('\0')) {
+            return Err("el check no puede contener caracteres nulos".into());
+        }
+        Ok(())
+    }
+
     /// El comando como se mostraría en una terminal.
     pub fn display(&self) -> String {
         let quote = |s: &str| if s.is_empty() || s.contains(char::is_whitespace) { format!("\"{s}\"") } else { s.to_string() };
@@ -490,6 +523,27 @@ impl Attempts {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn validate_rejects_unsafe_definitions() {
+        let ok = CheckSpec { program: "pnpm".into(), args: vec!["test".into()], cwd: Some("ui".into()), env: BTreeMap::from([("CI".into(), "1".into())]), timeout_secs: 600 };
+        assert!(ok.validate().is_ok());
+        let bad = |f: &dyn Fn(&mut CheckSpec)| {
+            let mut s = ok.clone();
+            f(&mut s);
+            s.validate().is_err()
+        };
+        assert!(bad(&|s| s.program = "  ".into()));
+        assert!(bad(&|s| s.program = " pnpm".into()));
+        assert!(bad(&|s| s.cwd = Some("../fuera".into())));
+        assert!(bad(&|s| s.cwd = Some("C:\\Windows".into())));
+        assert!(bad(&|s| s.timeout_secs = 0));
+        assert!(bad(&|s| s.timeout_secs = CheckSpec::MAX_TIMEOUT_SECS + 1));
+        assert!(bad(&|s| s.env = BTreeMap::from([("A=B".into(), "x".into())])));
+        assert!(bad(&|s| s.env = BTreeMap::from([("1A".into(), "x".into())])));
+        assert!(bad(&|s| s.args = vec!["a\0b".into()]));
+        assert!(!bad(&|s| s.cwd = Some(String::new())));
+    }
     use crate::attempt::NewAttempt;
     use crate::git::tests::temp_repo;
     use std::fs;

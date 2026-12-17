@@ -58,6 +58,8 @@ pub struct Checks {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Configured {
+    /// La definición tal como está en `projects.json`, para el editor.
+    pub config: CheckConfig,
     pub command: String,
     pub definition_hash: String,
     pub timeout_secs: u64,
@@ -79,10 +81,30 @@ pub enum CheckStream {
     Output { text: String },
 }
 
-fn project_check(app: &AppHandle, project: &str) -> Result<Option<CheckSpec>, String> {
+fn project_config(app: &AppHandle, project: &str) -> Result<Option<CheckConfig>, String> {
     let projects = crate::load_projects(app)?;
-    let p = projects.iter().find(|p| p.id == project).ok_or_else(|| format!("proyecto {project} no existe"))?;
-    Ok(p.check.as_ref().map(CheckConfig::spec))
+    let p = projects.into_iter().find(|p| p.id == project).ok_or_else(|| format!("proyecto {project} no existe"))?;
+    Ok(p.check)
+}
+
+fn project_check(app: &AppHandle, project: &str) -> Result<Option<CheckSpec>, String> {
+    Ok(project_config(app, project)?.as_ref().map(CheckConfig::spec))
+}
+
+/// Guarda (o quita, con `None`) el check del proyecto. La definición se valida aquí; ejecutar
+/// sigue leyéndola de `projects.json`, nunca de la UI. Cambiarla deja no vigentes los
+/// resultados anteriores (cambia la huella de la definición).
+#[tauri::command]
+pub fn project_set_check(app: AppHandle, project: String, check: Option<CheckConfig>) -> Result<(), String> {
+    let value = match check {
+        Some(mut c) => {
+            c.cwd = c.cwd.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+            c.spec().validate()?;
+            Some(serde_json::to_value(c).map_err(|e| e.to_string())?)
+        }
+        None => None,
+    };
+    crate::set_project_key(&app, &project, "check", value)
 }
 
 fn shown(agents: &Agents, project: &str) -> Result<i64, String> {
@@ -93,12 +115,13 @@ fn shown(agents: &Agents, project: &str) -> Result<i64, String> {
 #[tauri::command(async)]
 pub fn check_status(app: AppHandle, agents: State<'_, Agents>, checks: State<'_, Checks>, project: String) -> Result<CheckInfo, String> {
     let id = shown(&agents, &project)?;
-    let spec = project_check(&app, &project)?;
+    let config = project_config(&app, &project)?;
+    let spec = config.as_ref().map(CheckConfig::spec);
     let def = spec.as_ref().map(CheckSpec::definition_hash);
     let status = agents.attempts()?.check_status(id, def.as_deref())?;
     Ok(CheckInfo {
         attempt_id: id,
-        configured: spec.map(|s| Configured { command: s.display(), definition_hash: s.definition_hash(), timeout_secs: s.timeout_secs }),
+        configured: config.zip(spec).map(|(config, s)| Configured { config, command: s.display(), definition_hash: s.definition_hash(), timeout_secs: s.timeout_secs }),
         running: checks.running.lock().unwrap().contains_key(&id),
         status,
     })

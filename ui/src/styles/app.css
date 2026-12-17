@@ -201,7 +201,7 @@ html:not([data-bg="mica"]) .titlebar .status { display: none; }
 .ag-usage { display: inline-flex; gap: 8px; font: var(--s-type-meta); color: var(--s-text-tertiary); white-space: nowrap; cursor: default; }
 .ag-usage .warn, .ag-usage.warn { color: #f5c26b; }
 .ag-account { flex: none; display: flex; align-items: center; gap: 8px; padding: 6px 12px; border-bottom: 1px solid var(--s-border-subtle); color: #f5c26b; font: var(--s-type-meta); }
-.ag-account code { font-family: var(--s-font-mono, monospace); color: var(--s-text-primary); }
+.ag-account code { font-family: var(--s-font-code); color: var(--s-text-primary); }
 .tb-btn:disabled { opacity: 0.4; cursor: default; }
 .tb-btn.primary { background: var(--s-accent); color: var(--s-text-on-accent); }
 .tb-btn.primary:hover { background: var(--s-accent); color: var(--s-text-on-accent); filter: brightness(1.08); }
@@ -285,3 +285,14 @@ html:not([data-bg="mica"]) .titlebar .status { display: none; }
 .ag-compose textarea { flex: 1; resize: none; min-height: 40px; max-height: 160px; padding: 7px 10px; border: 1px solid var(--s-border-subtle); border-radius: 8px; background: var(--c-terminal-bg); color: var(--s-text-primary); font: var(--s-type-body); user-select: text; }
 .ag-compose textarea:focus-visible { outline: none; box-shadow: var(--s-focus-ring); }
 .ag-compose textarea:disabled { opacity: 0.6; }
+.ag-check-editor { display: flex; flex-wrap: wrap; gap: 8px 10px; padding: 8px 12px 10px; border-top: 1px solid var(--s-border-subtle); }
+.ag-check-editor label { display: flex; flex-direction: column; gap: 3px; flex: 1 1 140px; min-width: 0; font: var(--s-type-meta); color: var(--s-text-tertiary); }
+.ag-check-editor label.wide { flex: 3 1 260px; }
+.ag-check-editor label.narrow { flex: 0 0 90px; }
+.ag-check-editor label.full { flex: 1 1 100%; }
+.ag-check-editor input, .ag-check-editor textarea { min-width: 0; padding: 4px 8px; border: 1px solid var(--s-border-subtle); border-radius: 8px; background: var(--c-terminal-bg); color: var(--s-text-primary); font: 12px/1.4 var(--s-font-code); resize: vertical; }
+.ag-check-editor input { height: 26px; }
+.ag-check-editor input:focus-visible, .ag-check-editor textarea:focus-visible { outline: none; box-shadow: var(--s-focus-ring); }
+.ag-check-editor-foot { flex: 1 1 100%; display: flex; align-items: center; gap: 6px; font: var(--s-type-meta); color: var(--s-text-tertiary); }
+.ag-check-editor-foot > span:first-child { min-width: 0; overflow-wrap: anywhere; }
+.ag-check-editor-foot .bad { color: #ff8f87; }

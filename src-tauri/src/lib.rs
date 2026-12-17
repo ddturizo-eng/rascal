@@ -185,16 +185,25 @@ fn load_projects(app: &AppHandle) -> Result<Vec<Project>, String> {
 /// `projects.json`, para no perder lo que Rascal no conoce. Valen desde la próxima sesión.
 #[tauri::command]
 fn project_set_claude(app: AppHandle, project: String, options: rascal_core::adapter::ClaudeOptions) -> Result<(), String> {
-    load_projects(&app)?;
-    let path = data_dir(&app)?.join("projects.json");
+    set_project_key(&app, &project, "claude", Some(serde_json::to_value(options).map_err(|e| e.to_string())?))
+}
+
+/// Cambia (o quita, con `None`) una clave de un proyecto en `projects.json`, sin tocar el resto
+/// del archivo. Escribe en un temporal y lo renombra.
+fn set_project_key(app: &AppHandle, project: &str, key: &str, value: Option<serde_json::Value>) -> Result<(), String> {
+    load_projects(app)?;
+    let path = data_dir(app)?.join("projects.json");
     let raw = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut doc: serde_json::Value = serde_json::from_str(&raw).map_err(|e| format!("{}: {e}", path.display()))?;
     let entry = doc
         .as_array_mut()
-        .and_then(|list| list.iter_mut().find(|p| p.get("id").and_then(|v| v.as_str()) == Some(project.as_str())))
+        .and_then(|list| list.iter_mut().find(|p| p.get("id").and_then(|v| v.as_str()) == Some(project)))
         .and_then(|p| p.as_object_mut())
         .ok_or_else(|| format!("proyecto {project} no existe"))?;
-    entry.insert("claude".into(), serde_json::to_value(options).map_err(|e| e.to_string())?);
+    match value {
+        Some(v) => entry.insert(key.into(), v),
+        None => entry.remove(key),
+    };
     let tmp = path.with_extension("json.tmp");
     std::fs::write(&tmp, serde_json::to_string_pretty(&doc).unwrap()).map_err(|e| e.to_string())?;
     std::fs::rename(&tmp, &path).map_err(|e| e.to_string())
@@ -297,6 +306,7 @@ pub fn run() {
             pty_close,
             projects_list,
             project_set_claude,
+            checks::project_set_check,
             wallpaper_set,
             wallpaper_get,
             wallpaper_clear,
