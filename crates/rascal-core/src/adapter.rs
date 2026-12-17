@@ -23,7 +23,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::claude::{self, ClaudeSession, ClaudeSpec, PermissionRequest, TurnResult};
@@ -151,6 +151,68 @@ pub trait AgentSession: Send + Sync {
     fn shutdown(&self, grace: Duration) -> Shutdown;
 }
 
+/// Qué configuración del usuario carga Claude Code dentro del intento.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ClaudeProfile {
+    /// Solo la configuración del proyecto (`--setting-sources project,local`): sin los
+    /// plugins, hooks, skills ni permisos de `~/.claude/settings.json`. El `CLAUDE.md` del
+    /// proyecto y la sesión de claude.ai siguen. Por defecto.
+    #[default]
+    Isolated,
+    /// Todo lo del usuario: plugins, hooks (`SessionStart`, `UserPromptSubmit`…) y skills.
+    User,
+}
+
+/// Qué pide permiso. Los comandos siempre lo piden: en Windows no hay sandbox.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ClaudeMode {
+    /// Cada edición y cada comando (`--permission-mode default`).
+    #[default]
+    Default,
+    /// Las ediciones dentro del worktree no preguntan; los comandos sí (`acceptEdits`).
+    AcceptEdits,
+}
+
+/// Opciones de Claude Code por proyecto (`claude` en `projects.json`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ClaudeOptions {
+    pub profile: ClaudeProfile,
+    pub permission_mode: ClaudeMode,
+}
+
+impl ClaudeOptions {
+    pub fn permission_mode_arg(&self) -> &'static str {
+        match self.permission_mode {
+            ClaudeMode::Default => "default",
+            ClaudeMode::AcceptEdits => "acceptEdits",
+        }
+    }
+
+    /// Argumentos de la CLI que dependen del perfil.
+    pub fn profile_args(&self) -> Vec<String> {
+        match self.profile {
+            ClaudeProfile::Isolated => vec!["--setting-sources".into(), "project,local".into()],
+            ClaudeProfile::User => Vec::new(),
+        }
+    }
+
+    /// Descripción breve para el aviso al abrir la sesión.
+    pub fn describe(&self) -> String {
+        let profile = match self.profile {
+            ClaudeProfile::Isolated => "configuración aislada (sin tus plugins, hooks ni skills; sí el CLAUDE.md del proyecto)",
+            ClaudeProfile::User => "tu configuración (plugins, hooks y skills incluidos)",
+        };
+        let mode = match self.permission_mode {
+            ClaudeMode::Default => "pide permiso para cada edición y cada comando",
+            ClaudeMode::AcceptEdits => "edita el worktree sin preguntar; los comandos sí piden permiso",
+        };
+        format!("{profile}; {mode}")
+    }
+}
+
 /// Cómo abrir una sesión.
 #[derive(Debug, Clone)]
 pub struct OpenSpec {
@@ -159,6 +221,8 @@ pub struct OpenSpec {
     pub ledger: Option<PathBuf>,
     /// Conversación a reanudar (`session_ref` del intento).
     pub resume: Option<String>,
+    /// Solo para Claude.
+    pub claude: ClaudeOptions,
 }
 
 /// Sesión abierta. `resumed`: `Some(true)` si reanudó la conversación, `Some(false)` si se
@@ -446,6 +510,8 @@ impl ClaudeAgent {
             s.ledger = spec.ledger.clone();
             s.resume = resume;
             s.model = std::env::var("RASCAL_CLAUDE_MODEL").ok().filter(|m| !m.trim().is_empty());
+            s.permission_mode = spec.claude.permission_mode_arg().into();
+            s.extra_args = spec.claude.profile_args();
             s
         };
         let start = |resume: Option<String>| -> Result<ClaudeSession, String> {
@@ -835,5 +901,28 @@ mod tests {
             assert_eq!(AgentKind::parse(k.as_str()).unwrap(), k);
         }
         assert!(AgentKind::parse("gemini").is_err());
+    }
+
+    #[test]
+    fn claude_options_default_to_isolated_and_reach_the_command_line() {
+        let opts: ClaudeOptions = serde_json::from_value(json!({})).unwrap();
+        assert_eq!(opts, ClaudeOptions::default());
+        assert_eq!(opts.profile, ClaudeProfile::Isolated);
+
+        let args = |o: ClaudeOptions| {
+            let mut s = ClaudeSpec::new(".");
+            s.permission_mode = o.permission_mode_arg().into();
+            s.extra_args = o.profile_args();
+            s.command().get_args().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>().join(" ")
+        };
+        let line = args(opts);
+        assert!(line.contains("--permission-mode default"), "{line}");
+        assert!(line.contains("--setting-sources project,local"), "{line}");
+
+        let user: ClaudeOptions = serde_json::from_value(json!({ "profile": "user", "permissionMode": "acceptEdits" })).unwrap();
+        let line = args(user);
+        assert!(line.contains("--permission-mode acceptEdits"), "{line}");
+        assert!(!line.contains("--setting-sources"), "{line}");
+        assert_eq!(serde_json::to_value(user).unwrap(), json!({ "profile": "user", "permissionMode": "acceptEdits" }));
     }
 }

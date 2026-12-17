@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { FileDiff, FilePen, GitBranch, Play, Plus, Power, SendHorizontal, ShieldAlert, Sparkles, Square, TerminalSquare, Wrench } from "lucide-react";
-import { listProjects, type Project } from "../projects";
+import { FileDiff, FilePen, GitBranch, Play, Plus, Power, SendHorizontal, ShieldAlert, SlidersHorizontal, Sparkles, Square, TerminalSquare, Wrench } from "lucide-react";
+import { CLAUDE_DEFAULTS, listProjects, setClaudeOptions, type ClaudeOptions, type Project } from "../projects";
 import { CheckBar } from "./CheckBar";
 import {
   AGENT_LABEL,
@@ -264,6 +264,58 @@ function NewAttemptForm({ onCreate, onClose }: { onCreate: (task: string, base: 
   );
 }
 
+/** Opciones de Claude del proyecto: qué configuración del usuario carga y qué pide permiso. */
+function ClaudeSettingsForm({
+  initial,
+  sessionOpen,
+  onSave,
+  onClose,
+}: {
+  initial: ClaudeOptions;
+  sessionOpen: boolean;
+  onSave: (o: ClaudeOptions) => Promise<void>;
+  onClose: () => void;
+}) {
+  const [opts, setOpts] = useState(initial);
+  const [error, setError] = useState<string | null>(null);
+  return (
+    <form
+      className="ag-new ag-settings"
+      onSubmit={(e) => {
+        e.preventDefault();
+        onSave(opts).then(onClose, (err) => setError(String(err)));
+      }}
+    >
+      <span className="ag-settings-label">Claude</span>
+      <select
+        value={opts.profile}
+        onChange={(e) => setOpts({ ...opts, profile: e.target.value as ClaudeOptions["profile"] })}
+        aria-label="Configuración de Claude Code"
+        title="Aislada: sin tus plugins, hooks ni skills de usuario; el CLAUDE.md del proyecto sí se carga"
+      >
+        <option value="isolated">Configuración aislada</option>
+        <option value="user">Con mi configuración (plugins, hooks, skills)</option>
+      </select>
+      <select
+        value={opts.permissionMode}
+        onChange={(e) => setOpts({ ...opts, permissionMode: e.target.value as ClaudeOptions["permissionMode"] })}
+        aria-label="Permisos de Claude Code"
+        title="Los comandos siempre piden permiso: en Windows no hay sandbox"
+      >
+        <option value="default">Pedir permiso para todo</option>
+        <option value="acceptEdits">Editar sin preguntar, comandos sí</option>
+      </select>
+      <span className="ag-settings-hint">{error ?? (sessionOpen ? "Vale desde la próxima sesión." : "Vale al abrir la sesión.")}</span>
+      <button type="submit" className="tb-btn primary">
+        Guardar
+      </button>
+      <button type="button" className="tb-btn" onClick={onClose}>
+        Cerrar
+      </button>
+    </form>
+  );
+}
+
 export function AgentPanel() {
   const [projects, setProjects] = useState<Project[]>([]);
   const [project, setProject] = useState<string | null>(() => {
@@ -279,6 +331,7 @@ export function AgentPanel() {
   const { start, send, decide, cancel, stop, review: loadReview, list: listAttempts, select: selectAttempt } = useAgents.getState();
   const [attempts, setAttempts] = useState<Attempt[]>([]);
   const [creating, setCreating] = useState(false);
+  const [settings, setSettings] = useState(false);
   const [review, setReview] = useState<Review | null>(null);
   const attempt = session?.attempt ?? null;
   const label = attempt ? agentLabel(attempt.agent) : "Agente";
@@ -381,9 +434,29 @@ export function AgentPanel() {
             <Square size={12} /> Cancelar
           </button>
         )}
+        <button
+          className={`tb-btn icon ${settings ? "on" : ""}`}
+          disabled={!project}
+          title="Opciones de Claude Code en este proyecto"
+          aria-label="Opciones de Claude Code"
+          onClick={() => {
+            setSettings((v) => !v);
+            setCreating(false);
+          }}
+        >
+          <SlidersHorizontal size={13} />
+        </button>
         {canStart ? (
           <>
-            <button className="tb-btn" disabled={!project} title="Worktree y rama nuevos desde una base" onClick={() => setCreating((c) => !c)}>
+            <button
+              className="tb-btn"
+              disabled={!project}
+              title="Worktree y rama nuevos desde una base"
+              onClick={() => {
+                setCreating((c) => !c);
+                setSettings(false);
+              }}
+            >
               <GitBranch size={12} /> Nuevo intento
             </button>
             {attempt && attempt.state !== "closed" && session?.canResume && state?.state !== "blocked" && (
@@ -404,6 +477,18 @@ export function AgentPanel() {
         )}
       </div>
 
+      {settings && project && (
+        <ClaudeSettingsForm
+          key={project}
+          initial={{ ...CLAUDE_DEFAULTS, ...projects.find((p) => p.id === project)?.claude }}
+          sessionOpen={open}
+          onClose={() => setSettings(false)}
+          onSave={async (o) => {
+            await setClaudeOptions(project, o);
+            setProjects((ps) => ps.map((p) => (p.id === project ? { ...p, claude: o } : p)));
+          }}
+        />
+      )}
       {creating && canStart && project && (
         <NewAttemptForm
           onClose={() => setCreating(false)}

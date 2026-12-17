@@ -7,6 +7,26 @@ export interface Project {
   root: string;
   shell?: string | null;
   services: ServiceConfig[];
+  /** Opciones de Claude Code. Sin ellas: aislado y `default`. */
+  claude?: ClaudeOptions | null;
+}
+
+/** `isolated`: solo la configuración del proyecto; `user`: también plugins, hooks y skills del usuario. */
+export type ClaudeProfile = "isolated" | "user";
+/** `default`: pide permiso para todo; `acceptEdits`: edita el worktree sin preguntar. */
+export type ClaudeMode = "default" | "acceptEdits";
+
+export interface ClaudeOptions {
+  profile: ClaudeProfile;
+  permissionMode: ClaudeMode;
+}
+
+export const CLAUDE_DEFAULTS: ClaudeOptions = { profile: "isolated", permissionMode: "default" };
+
+/** Guarda las opciones de Claude del proyecto en `projects.json`. Valen desde la próxima sesión. */
+export async function setClaudeOptions(project: string, options: ClaudeOptions): Promise<void> {
+  await invoke("project_set_claude", { project, options });
+  cache = null;
 }
 
 /** Servicio configurado en projects.json. El comando no sale de la UI: Rust lo lee del archivo. */

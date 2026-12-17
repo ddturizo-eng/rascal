@@ -463,10 +463,16 @@ fn open_session(app: &AppHandle, agents: &Agents, project: &str, mode: Mode, att
             return fail(e);
         }
     };
+    let claude = crate::load_projects(app)
+        .ok()
+        .and_then(|ps| ps.into_iter().find(|p| p.id == project))
+        .and_then(|p| p.claude)
+        .unwrap_or_default();
     let spec = OpenSpec {
         cwd: attempt.worktree.clone(),
         ledger: Some(store.ledger_path(attempt.id)),
         resume: if mode == Mode::Resume { attempt.session_ref.clone() } else { None },
+        claude,
     };
     let opened = match adapter::open(kind, &spec) {
         Ok(o) => o,
@@ -498,8 +504,11 @@ fn open_session(app: &AppHandle, agents: &Agents, project: &str, mode: Mode, att
             Some(false) => format!("No se pudo reanudar la conversación: {label} empieza sin el contexto anterior."),
             None => format!("Sesión de {label} abierta en el intento {} ({}).", attempt.name, attempt.worktree.display()),
         }));
-        if kind == AgentKind::Claude && cfg!(windows) {
-            s.push(notice("Claude Code no tiene sandbox en Windows: cada comando que apruebes corre con tus permisos. Rascal lo contiene en un Job Object para poder detenerlo."));
+        if kind == AgentKind::Claude {
+            s.push(notice(&format!("Claude Code con {}.", claude.describe())));
+            if cfg!(windows) {
+                s.push(notice("Claude Code no tiene sandbox en Windows: cada comando que apruebes corre con tus permisos. Rascal lo contiene en un Job Object para poder detenerlo."));
+            }
         }
     });
     let app2 = app.clone();

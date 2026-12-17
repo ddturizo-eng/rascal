@@ -42,6 +42,9 @@ struct Project {
     /// Check obligatorio para cerrar intentos (SPEC-004).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     check: Option<checks::CheckConfig>,
+    /// Perfil y modo de permisos de Claude Code. Sin él: aislado y `default`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    claude: Option<rascal_core::adapter::ClaudeOptions>,
 }
 
 /// Último scrollback serializado por xterm para cada panel. Se escribe en disco al
@@ -170,12 +173,31 @@ fn load_projects(app: &AppHandle) -> Result<Vec<Project>, String> {
     if let Ok(raw) = std::fs::read_to_string(&path) {
         return serde_json::from_str(&raw).map_err(|e| format!("{}: {e}", path.display()));
     }
-    let seed = vec![Project { id: "rascal".into(), name: "Rascal".into(), root: repo_root(), shell: None, services: vec![], check: None }];
+    let seed = vec![Project { id: "rascal".into(), name: "Rascal".into(), root: repo_root(), shell: None, services: vec![], check: None, claude: None }];
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
     std::fs::write(&path, serde_json::to_string_pretty(&seed).unwrap()).map_err(|e| e.to_string())?;
     Ok(seed)
+}
+
+/// Cambia las opciones de Claude de un proyecto. Edita solo la clave `claude` de
+/// `projects.json`, para no perder lo que Rascal no conoce. Valen desde la próxima sesión.
+#[tauri::command]
+fn project_set_claude(app: AppHandle, project: String, options: rascal_core::adapter::ClaudeOptions) -> Result<(), String> {
+    load_projects(&app)?;
+    let path = data_dir(&app)?.join("projects.json");
+    let raw = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut doc: serde_json::Value = serde_json::from_str(&raw).map_err(|e| format!("{}: {e}", path.display()))?;
+    let entry = doc
+        .as_array_mut()
+        .and_then(|list| list.iter_mut().find(|p| p.get("id").and_then(|v| v.as_str()) == Some(project.as_str())))
+        .and_then(|p| p.as_object_mut())
+        .ok_or_else(|| format!("proyecto {project} no existe"))?;
+    entry.insert("claude".into(), serde_json::to_value(options).map_err(|e| e.to_string())?);
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, serde_json::to_string_pretty(&doc).unwrap()).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, &path).map_err(|e| e.to_string())
 }
 
 /// Raíz del repositorio en desarrollo (`src-tauri/..`).
@@ -274,6 +296,7 @@ pub fn run() {
             pty_resize,
             pty_close,
             projects_list,
+            project_set_claude,
             wallpaper_set,
             wallpaper_get,
             wallpaper_clear,
