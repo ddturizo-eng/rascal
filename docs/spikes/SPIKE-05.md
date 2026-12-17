@@ -64,5 +64,5 @@ Los turnos tardaron de 1 a 3 s y el coste informado fue de 0,003–0,007 USD por
 ## Pendiente
 
 - Probar `--restricted` y `acceptEdits`, y decidir el perfil de configuración por proyecto (hallazgo 3).
-- Probar la reanudación cuando la sesión original tenía un turno interrumpido.
-- Llevar `ClaudeSession` al panel de agente junto a Codex, con un contrato común (MEJORAS §1).
+- ~~Probar la reanudación cuando la sesión original tenía un turno interrumpido.~~ Hecho el 2026-12-17 en el panel: tras cancelar (cierre y `--resume`) y tras una caída de Rascal, la conversación conservó el contexto.
+- ~~Llevar `ClaudeSession` al panel de agente junto a Codex, con un contrato común (MEJORAS §1).~~ Hecho: ver [MEJORAS §1 · Implementación](../product/MEJORAS-2026-12.md).

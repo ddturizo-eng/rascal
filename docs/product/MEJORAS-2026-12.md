@@ -27,6 +27,23 @@ Este documento reúne lo que cambió en el ecosistema y lo traduce a propuestas 
 - Extraer ahora un trait común con los conceptos que ACP ya nombra: abrir o reanudar sesión, enviar prompt, solicitud de permiso, cancelar y cerrar. Ya hay dos implementaciones reales (Codex y Claude), y la contención es común desde el spike 5 (`contained.rs`).
 - Si se añaden OpenCode, Gemini u otros más adelante, un tercer adaptador "ACP genérico" cubriría a todos los que hablen el protocolo, sin escribir uno por proveedor.
 
+**Implementación (2026-12-17).** `crates/rascal-core/src/adapter.rs`.
+
+- **Contrato.** El trait `AgentSession` tiene estas operaciones: `send`, `decide`, `cancel`, `next_event`, `shutdown` y `session_ref`. Los eventos son normalizados (`AgentEvent`): elemento, delta, aprobación, aprobación resuelta, turno iniciado o terminado, uso, referencia de sesión, aviso y cierre. Hay dos implementaciones, `CodexAgent` y `ClaudeAgent`, y `adapter::open(kind, OpenSpec)` comprueba la cuenta antes de abrir. La traducción de los mensajes de Codex que vivía en `src-tauri/src/agent.rs` pasó al adaptador. El panel ya no sabe qué agente hay detrás.
+- **Agente por intento.** Se elige en **Nuevo intento** y queda en `attempts.agent`, porque la referencia de sesión es propia de cada CLI. Reanudar usa siempre el agente del intento. Codex guarda el id del hilo al abrir; Claude anuncia el id de sesión en el primer turno (`system/init`) y entonces se guarda.
+- **Claude en Windows.** Arranca en modo `default` y comprueba `claude auth status` antes de abrir; si no hay sesión, pide `claude auth login`. Al abrir, la sesión avisa que no hay sandbox. Las tarjetas de aprobación de comandos llevan el aviso propio de Claude. Las ediciones de archivos también piden permiso (spike 5, hallazgo 7). Las demás herramientas se muestran como "tool".
+- **Cancelar.** En Codex se mantiene el camino de antes: `turn/interrupt`, cierre confirmado y reanudación. En Claude se envía `interrupt`, y se da por cancelado sin reiniciar solo si el Job vuelve en 3 s a los procesos que tenía al empezar el turno y no hay escapados vivos. Claude Code mantiene un `bash.exe` persistente (con su `conhost.exe`) en el Job entre comandos; por eso no sirve "solo la CLI". Si no se cumple, se usa el camino de Codex.
+
+**Verificado en la app** (`ui-lab`, Claude con `haiku`, Codex con `gpt-6-luna`):
+
+- Claude: un `Write` aprobado creó el archivo.
+- Claude: un `Bash` rechazado no tuvo efecto y llevó el aviso de sin sandbox.
+- Claude: con `node long.cjs` aprobado, Cancelar cortó el turno en ~1 s, mató el `node` y su hijo desacoplado, y la sesión siguió respondiendo.
+- Tras un reinicio de Rascal a mitad de sesión, `reconcile` liberó el intento y **Reanudar** conservó el contexto.
+- La primera cancelación, sin shell persistente previo en la foto, usó el respaldo (cerrar y reanudar), y también conservó el contexto.
+- Codex: abrir y un turno funcionan igual que antes.
+- Tests: 5 nuevos en `adapter::tests`.
+
 ## 2. Capa de intentos (worktree por intento)
 
 **Qué hay.** Las herramientas parecidas convergen en el mismo patrón: un worktree y una rama por tarea o sesión. Es el caso de Orca, Emdash, Superset/Paradev, Parallel Code, Agent Orchestrator y Code Bar. Lo que no anuncian es la detención confirmada, el registro de procesos escapados ni la evidencia obligatoria antes de cerrar. Esa es la diferencia de Rascal y conviene no diluirla.

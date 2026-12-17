@@ -11,7 +11,8 @@ Spikes 1–5 de [ADR-007](product/ADR-007.md) hechos, más la capa de intentos.
 | Shell Tauri, paneles, terminal PTY, scrollback | ✅ | [SPIKE-01](spikes/SPIKE-01.md), [SPIKE-02](spikes/SPIKE-02.md) |
 | Servicios con Job Objects | ✅ | [SPIKE-03](spikes/SPIKE-03.md) |
 | Codex `app-server` desde Rust, panel de agente | ✅ | [SPIKE-04](spikes/SPIKE-04.md) |
-| Claude Code `-p` stream-json desde Rust (núcleo, aún no en el panel) | ✅ | [SPIKE-05](spikes/SPIKE-05.md) |
+| Claude Code `-p` stream-json desde Rust | ✅ | [SPIKE-05](spikes/SPIKE-05.md) |
+| Contrato `AgentSession` común; Codex y Claude en el panel, agente elegido por intento | ✅ | [MEJORAS §1 · Implementación](product/MEJORAS-2026-12.md), `adapter.rs` |
 | Contención común (Job, rastreo de escapados, registro, cierre confirmado) | ✅ | `crates/rascal-core/src/contained.rs` |
 | Capa de intentos: worktree por intento, bloqueo en SQLite, reconcile al arrancar, reanudar tras reiniciar, revisión con huella | ✅ | [SPEC-003 §Implementación](product/SPEC-003.md), `attempt.rs`, `git.rs` |
 | Selector de intentos en el panel (`attempt_select`, `agent_start` con `attempt`) | ✅ | [SPEC-003 §Selector](product/SPEC-003.md) |
@@ -19,7 +20,7 @@ Spikes 1–5 de [ADR-007](product/ADR-007.md) hechos, más la capa de intentos.
 | Check obligatorio y cierre con evidencia (estados `checking`/`closed`, SQLite v2) | ✅ | [SPEC-004 §Implementación](product/SPEC-004.md), `check.rs`, `checks.rs`, `CheckBar.tsx` |
 | Investigación de mejoras y propuesta de diseño/visualización | 📄 propuesta | [MEJORAS-2026-12](product/MEJORAS-2026-12.md), [DISENO-Y-VISUALIZACION](product/DISENO-Y-VISUALIZACION.md) |
 
-Verificación al cerrar: `cargo test -p rascal-core` → 54 tests OK; clippy del núcleo sin avisos; `cargo check -p rascal-app` sin avisos nuevos; `pnpm typecheck` limpio; selector, visor de diff y check probados en la app con `ui-lab` (SPEC-003, SPEC-004).
+Verificación al cerrar: `cargo test -p rascal-core` → 59 tests OK; clippy del núcleo sin avisos; `cargo check -p rascal-app` sin avisos nuevos; `pnpm typecheck` limpio; selector, visor de diff, check y Claude en el panel probados en la app con `ui-lab` (SPEC-003, SPEC-004, MEJORAS §1).
 
 El test `pty::tests::powershell_tab_accepts_prediction_or_completes` dependía del tiempo: con la máquina cargada, la predicción no llegaba a pintarse antes de Tab. Ahora espera a verla.
 
@@ -32,14 +33,14 @@ El test `pty::tests::powershell_tab_accepts_prediction_or_completes` dependía d
 
 Un hilo creado con el modelo no disponible lo conserva al reanudarlo: usar **Nueva conversación**.
 
-Claude Code: la CLI tiene su propia sesión (`claude auth status`). Estaba iniciada el 16/12 (plan Pro).
+Claude Code: la CLI tiene su propia sesión (`claude auth status`). Estaba iniciada el 17/12 (plan Pro). `RASCAL_CLAUDE_MODEL` fija el modelo para Rascal (las pruebas usan `haiku`).
 
 ## Siguiente trabajo, en orden
 
-1. **Claude en el panel** con el mismo intento: extraer un contrato `AgentAdapter` común a `codex.rs` y `claude.rs` (MEJORAS §1). Política en Windows: modo `default`, aviso de "sin sandbox" (SPIKE-05).
-2. **Comprobar `model/list` al abrir la sesión de Codex** y avisar si el modelo configurado no está disponible.
-3. **`canResume` solo tras el primer turno.** Un hilo sin turnos no tiene rollout y `thread/resume` falla (SPEC-003, hallazgo 4): hoy el botón dice "Reanudar" y acaba en conversación nueva con aviso.
-4. **Check del proyecto desde la UI** (hoy solo en `projects.json`) y el flujo automatizado de navegador con proveedor simulado que pide SPEC-004.
+1. **Comprobar `model/list` al abrir la sesión de Codex** y avisar si el modelo configurado no está disponible.
+2. **`canResume` solo tras el primer turno.** Un hilo sin turnos no tiene rollout y `thread/resume` falla (SPEC-003, hallazgo 4): hoy el botón dice "Reanudar" y acaba en conversación nueva con aviso.
+3. **Check del proyecto desde la UI** (hoy solo en `projects.json`) y el flujo automatizado de navegador con proveedor simulado que pide SPEC-004.
+4. **Perfil de Claude por proyecto** (SPIKE-05, hallazgo 3): hoy corren los hooks y skills del usuario. Probar `--restricted` y ofrecer `acceptEdits` como opción.
 5. Después, según [DISENO-Y-VISUALIZACION §Orden propuesto](product/DISENO-Y-VISUALIZACION.md): spike 6 ampliado (Chromium con perfil persistente, captura y extracción de estilos), `DESIGN.md` de Rascal, trazas OTel al lanzar servicios.
 
 ## Cómo probar en la app sin tocar repos reales
