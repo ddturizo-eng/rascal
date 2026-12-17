@@ -34,6 +34,15 @@ Núcleo en `crates/rascal-core/src/check.rs`; comandos en `src-tauri/src/checks.
 
 **Configuración.** Campo `check` del proyecto en `projects.json`, con argumentos estructurados y sin shell. Se lee en cada acción: la UI no manda el comando.
 
+**Editor (2026-12-17).** El lápiz de la barra **Check** abre un editor con estos campos: programa, argumentos, carpeta, límite en segundos y variables (`CLAVE=valor`, una por línea).
+
+- Los argumentos se escriben en una línea y se parten sin shell. Las comillas simples o dobles agrupan; no hay escapes ni expansión, así que `\` queda tal cual. Una comilla sin cerrar no deja guardar.
+- El pie muestra el comando que se ejecutará.
+- Guardar llama a `project_set_check`, que valida con `CheckSpec::validate`: programa no vacío y sin espacios alrededor, carpeta relativa al worktree y sin `..`, límite entre 1 y 7200 s, nombres de variable válidos y ningún carácter nulo.
+- Solo se reescribe la clave `check` de `projects.json`; el resto del archivo se conserva.
+- **Quitar** borra el check, tras confirmar.
+- Ejecutar sigue leyendo la definición del archivo en cada acción. Cambiarla cambia su huella, y el último resultado pasa a `no vigente`.
+
 ```json
 "check": { "program": "pnpm.cmd", "args": ["test"], "cwd": "web", "env": {}, "timeoutSecs": 600 }
 ```
@@ -90,4 +99,12 @@ Se probó en la app con `ui-lab` y `node --check long.cjs`:
 - Al arreglarlo, el check pasa, se aprueba y el intento queda `cerrado`. La evidencia queda en `closures` y no se puede reanudar, volver a ejecutar ni cerrar otra vez.
 - Con `ping -n 20`, **Cancelar** corta el proceso (no queda `ping.exe`). Mientras corre, el selector de intentos está bloqueado.
 
-**Pendiente:** el flujo automatizado de navegador con proveedor simulado (último punto de Aceptación). Tampoco hay todavía un editor del check en la UI: se configura en `projects.json`.
+**Pendiente:** el flujo automatizado de navegador con proveedor simulado (último punto de Aceptación).
+
+**Editor verificado en la app** (`ui-lab`):
+- Una comilla sin cerrar no deja guardar.
+- La carpeta `../fuera` la rechazó Rust, y el mensaje se ve en el editor.
+- `node --check long.cjs` se guardó, pasó y quedó vigente.
+- Al añadir `CI=1` pasó a no vigente, con el motivo "La definición del check cambió".
+- **Quitar** dejó el proyecto sin check.
+- Una clave desconocida del proyecto se conservó en todo momento.
