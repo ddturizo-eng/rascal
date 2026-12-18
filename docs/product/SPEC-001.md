@@ -30,7 +30,7 @@ Registrar proyectos Git locales y conservar tareas, estado y evidencia entre ape
 
 ## Implementación (2026-12-18)
 
-Tareas y roadmap exportado. Pendiente de esta spec: el registro de proyectos desde la app (validar raíz Git y no duplicar rutas equivalentes). Hoy los proyectos siguen viniendo de `projects.json`.
+Tareas, roadmap exportado y registro de proyectos desde la app. Con esto la spec queda completa salvo lo marcado como fuera de alcance al final.
 
 **Núcleo** (`crates/rascal-core/src/task.rs`, esquema SQLite v3):
 
@@ -90,5 +90,32 @@ El panel de agente y el de tareas comparten el proyecto elegido (`useCurrentProj
   5. Edita el roadmap fuera de Rascal y comprueba el conflicto: el archivo no se toca y `agent_start` se rechaza. Termina pausando la exportación.
 
   `--keep` guarda además `final.png`.
+
+**Registro de proyectos** (`crates/rascal-core/src/project.rs`, comandos `project_add`, `project_remove` y `project_branch`):
+
+- Se acepta cualquier carpeta dentro del repositorio y se registra su raíz.
+- Se rechazan:
+  - carpetas que no existen o no son Git;
+  - repositorios sin commits;
+  - worktrees enlazados, incluidos los de los intentos. En ese caso el mensaje indica el repositorio principal que hay que registrar.
+- Para evitar duplicados se compara la ruta canónica: resuelve subcarpetas, enlaces y uniones, barras `/` o `\`, y en Windows, mayúsculas. El mensaje dice con qué nombre ya está registrado.
+- El id sale del nombre (`mi-app-web`). Un id que ya usa otro proyecto, o que tiene intentos o tareas de otro repositorio en la base, recibe un sufijo para no heredar datos ajenos.
+- `projects.json` se edita como JSON genérico, con temporal y renombrado, sin perder claves que Rascal no conoce.
+- Quitar un proyecto solo lo saca de la lista: repositorio, worktrees, intentos y tareas siguen en disco y en la base, y vuelven al registrarlo otra vez. Se rechaza con una sesión de agente o servicios activos.
+
+**Interfaz:** la barra superior muestra el proyecto activo y la rama actual del checkout principal. Sustituye al texto fijo `rascal / main` que había antes. La rama se consulta al cambiar de proyecto y al volver a la ventana. El menú del proyecto permite:
+
+- cambiar de proyecto;
+- quitar uno (pide confirmación);
+- **Añadir proyecto…**, con el selector de carpetas del sistema (`tauri-plugin-dialog` 2.8.0, permiso `dialog:allow-open`) o pegando la ruta, y un nombre opcional.
+
+Los paneles de agente y de tareas ya no tienen selector propio: siguen al proyecto de la barra. La lista de proyectos es un store compartido (`useProjects`), así que un alta o una baja llega a todos los paneles y al menú de terminales sin recargar.
+
+`pnpm e2e` cubre:
+- intentar registrar el mismo repo por una subcarpeta en mayúsculas;
+- intentar registrar el worktree del intento;
+- dar de alta un segundo repo desde una subcarpeta, comprobando su raíz y la rama `trabajo` en la barra;
+- volver a E2E con sus datos intactos;
+- quitar el segundo proyecto sin borrar archivos.
 
 Fuera de alcance por ahora: borrar tareas, dependencias entre tareas (Task Board con DAG, fase 2) y elegir otra ruta de exportación.

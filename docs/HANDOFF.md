@@ -22,10 +22,11 @@ Spikes 1–5 de [ADR-007](product/ADR-007.md) hechos, más la capa de intentos.
 | Selector de intentos en el panel (`attempt_select`, `agent_start` con `attempt`) | ✅ | [SPEC-003 §Selector](product/SPEC-003.md) |
 | Visor de diff por archivo (CodeMirror 6 + `@codemirror/merge`, unificado y lado a lado) | ✅ | [SPEC-003 §Visor de diff](product/SPEC-003.md), `ui/src/agent/DiffViewer.tsx` |
 | Check obligatorio y cierre con evidencia (estados `checking`/`closed`, SQLite v2) | ✅ | [SPEC-004 §Implementación](product/SPEC-004.md), `check.rs`, `checks.rs`, `CheckBar.tsx` |
+| Registro de proyectos desde la app (raíz Git validada, sin duplicados por rutas equivalentes, ni worktrees), selector en la barra con la rama actual | ✅ | [SPEC-001 §Implementación](product/SPEC-001.md), `project.rs`, `ProjectSwitcher.tsx` |
 | Tareas con clave estable y criterio, estado derivado de sus intentos, un solo cierre por tarea, roadmap `docs/rascal-tasks.md` con escritura segura y conflictos (SQLite v3), panel Tareas | ✅ | [SPEC-001 §Implementación](product/SPEC-001.md), `task.rs`, `tasks.rs`, `TasksPanel.tsx` |
 | Investigación de mejoras y propuesta de diseño/visualización | 📄 propuesta | [MEJORAS-2026-12](product/MEJORAS-2026-12.md), [DISENO-Y-VISUALIZACION](product/DISENO-Y-VISUALIZACION.md) |
 
-Verificación al cerrar: `cargo test -p rascal-core` → 69 tests OK; clippy del núcleo sin avisos; `cargo check -p rascal-app` sin avisos nuevos; `pnpm typecheck` limpio; `pnpm e2e` pasa (ahora empieza desde una tarea y comprueba el roadmap y el conflicto); selector, visor de diff, check y Claude en el panel probados en la app con `ui-lab` (SPEC-003, SPEC-004, MEJORAS §1).
+Verificación al cerrar: `cargo test -p rascal-core` → 72 tests OK; clippy del núcleo sin avisos; `cargo check -p rascal-app` sin avisos nuevos; `pnpm typecheck` limpio; `pnpm e2e` pasa (tarea, roadmap y conflicto, y registro de proyectos); selector, visor de diff, check y Claude en el panel probados en la app con `ui-lab` (SPEC-003, SPEC-004, MEJORAS §1).
 
 El test `pty::tests::powershell_tab_accepts_prediction_or_completes` dependía del tiempo: con la máquina cargada, la predicción no llegaba a pintarse antes de Tab. Ahora espera a verla.
 
@@ -47,13 +48,24 @@ Pendientes de Codex: comprobar el modelo al abrir la sesión (el modelo efectivo
 
 Primero se cierra la **Fase 1 · MVP local usable** de [PRODUCT_BLUEPRINT §14](product/PRODUCT_BLUEPRINT.md). Lo de diseño (spike 6, `DESIGN.md`, OTel) es de las fases 2 y 3 y va después.
 
-1. Registro de proyectos desde la app (resto de SPEC-001): validar raíz Git y commit base, no duplicar rutas equivalentes, selector de proyecto.
-2. Notificaciones de escritorio (`tauri-plugin-notification`): aprobación pendiente, turno terminado, check terminado.
-3. Abrir en VS Code el proyecto o el worktree del intento.
-4. Segundo agente en uso real o revisión cruzada (Codex está en pausa; decidir con el usuario).
-5. Caso de aceptación integral en Averyn: frontend y API como servicios, ciclo de tarea con dos agentes y QA.
-6. Spike 7: RAM en reposo frente a Electron en build release.
+1. Notificaciones de escritorio (`tauri-plugin-notification`): aprobación pendiente, turno terminado, check terminado.
+2. Abrir en VS Code el proyecto o el worktree del intento.
+3. Segundo agente en uso real o revisión cruzada (Codex está en pausa; decidir con el usuario).
+4. Caso de aceptación integral en Averyn: frontend y API como servicios, ciclo de tarea con dos agentes y QA.
+5. Spike 7: RAM en reposo frente a Electron en build release.
+6. Pasada de diseño y usabilidad (ver abajo), pedida por el usuario el 2026-12-18.
 7. Después, según [DISENO-Y-VISUALIZACION §Orden propuesto](product/DISENO-Y-VISUALIZACION.md): spike 6 ampliado, `DESIGN.md` de Rascal, trazas OTel.
+
+## Pendientes de diseño y usabilidad
+
+El usuario quiere, al terminar la fase 1, mejorar lo que hoy cuesta entender o usar. Observado en las capturas de `pnpm e2e --keep`:
+
+- La navegación izquierda tiene entradas sin función (Inbox, Archivos, Referencias) y la lista "Spikes" se monta sobre su etiqueta y parte el texto en varias líneas.
+- El panel "Detalle" del layout Build guardado es un marcador vacío. El layout por defecto ya usa Tareas en su lugar, pero los layouts guardados lo conservan.
+- El panel de sesión mezcla en la cabecera el agente, el estado, el uso y las acciones. El selector de intento y la rama se recortan (`E2E-1…`, `rasc…`).
+- Cuando un error bloquea el agente (p. ej. el roadmap en conflicto), el panel queda en "Error" hasta abrir otra sesión. El mensaje explica qué hacer, pero no enlaza al panel Tareas.
+- Los estados de intento (`libre`, `en uso`…) y los de tarea usan vocabularios distintos para cosas parecidas.
+- `projects.json` sigue siendo el único sitio para servicios y shell del proyecto (el check y Claude ya tienen editor).
 
 ## Cómo probar en la app sin tocar repos reales
 
@@ -71,7 +83,7 @@ Ojo: editar archivos de `src-tauri` o `crates/rascal-core` con `tauri dev` en ma
 
 | Qué | Dónde |
 |---|---|
-| Proyectos (con `services`, `check` y `claude`) | `%APPDATA%\dev.rascal.app\projects.json` |
+| Proyectos (con `services`, `check` y `claude`); se añaden y quitan desde la barra superior | `%APPDATA%\dev.rascal.app\projects.json` |
 | Base de intentos, checks, cierres, tareas y exportaciones | `%APPDATA%\dev.rascal.app\rascal.sqlite` (esquema v3) |
 | Roadmap exportado | `<raíz del proyecto>\docs\rascal-tasks.md` (solo si el proyecto tiene tareas) |
 | Registros de procesos por intento | `%APPDATA%\dev.rascal.app\attempts\<id>.json` |
