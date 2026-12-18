@@ -12,6 +12,7 @@
   <img alt="Plataforma: Windows 11" src="https://img.shields.io/badge/plataforma-Windows%2011-0D0F14">
   <img alt="Tauri 2" src="https://img.shields.io/badge/Tauri-2-0D0F14">
   <img alt="Rust" src="https://img.shields.io/badge/Rust-estable-0D0F14">
+  <img alt="Licencia: MIT" src="https://img.shields.io/badge/licencia-MIT-0D0F14">
   <img alt="Estado: pre-alfa" src="https://img.shields.io/badge/estado-pre--alfa-B4552D">
 </p>
 
@@ -144,4 +145,4 @@ El estado al día está en [docs/HANDOFF.md](docs/HANDOFF.md).
 
 ## Licencia
 
-Todavía no hay licencia publicada. Hasta que se añada un archivo `LICENSE`, el código se puede leer pero no reutilizar.
+[MIT](LICENSE) © 2026 ddturizo-eng.

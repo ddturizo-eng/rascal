@@ -35,6 +35,10 @@ Todo debe pasar. Si cambias un flujo de la interfaz, añade o ajusta su paso en 
 - **Textos en español**, claros y sin jerga. Los mensajes de error dicen qué pasó y qué hacer.
 - **Decisiones documentadas.** Un cambio de diseño o de arquitectura actualiza su SPEC o ADR en `docs/product`.
 
+## Licencia
+
+Al contribuir aceptas que tu aporte se publique bajo la [licencia MIT](LICENSE) del proyecto.
+
 ## Commits
 
 Mensajes en español con prefijo de tipo: `feat:`, `fix:`, `docs:`, `refactor:`, `test:`. Explica el porqué cuando no sea obvio.
