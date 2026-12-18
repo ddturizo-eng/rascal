@@ -1,6 +1,6 @@
 # Handoff · estado de Rascal
 
-Última actualización: 2026-12-17. Léelo antes de seguir: dice dónde quedó el trabajo, qué está verificado y por dónde continuar.
+Última actualización: 2026-12-18. Léelo antes de seguir: dice dónde quedó el trabajo, qué está verificado y por dónde continuar.
 
 ## Dónde estamos
 
@@ -22,9 +22,10 @@ Spikes 1–5 de [ADR-007](product/ADR-007.md) hechos, más la capa de intentos.
 | Selector de intentos en el panel (`attempt_select`, `agent_start` con `attempt`) | ✅ | [SPEC-003 §Selector](product/SPEC-003.md) |
 | Visor de diff por archivo (CodeMirror 6 + `@codemirror/merge`, unificado y lado a lado) | ✅ | [SPEC-003 §Visor de diff](product/SPEC-003.md), `ui/src/agent/DiffViewer.tsx` |
 | Check obligatorio y cierre con evidencia (estados `checking`/`closed`, SQLite v2) | ✅ | [SPEC-004 §Implementación](product/SPEC-004.md), `check.rs`, `checks.rs`, `CheckBar.tsx` |
+| Tareas con clave estable y criterio, estado derivado de sus intentos, un solo cierre por tarea, roadmap `docs/rascal-tasks.md` con escritura segura y conflictos (SQLite v3), panel Tareas | ✅ | [SPEC-001 §Implementación](product/SPEC-001.md), `task.rs`, `tasks.rs`, `TasksPanel.tsx` |
 | Investigación de mejoras y propuesta de diseño/visualización | 📄 propuesta | [MEJORAS-2026-12](product/MEJORAS-2026-12.md), [DISENO-Y-VISUALIZACION](product/DISENO-Y-VISUALIZACION.md) |
 
-Verificación al cerrar: `cargo test -p rascal-core` → 62 tests OK; clippy del núcleo sin avisos; `cargo check -p rascal-app` sin avisos nuevos; `pnpm typecheck` limpio; `pnpm e2e` pasa; selector, visor de diff, check y Claude en el panel probados en la app con `ui-lab` (SPEC-003, SPEC-004, MEJORAS §1).
+Verificación al cerrar: `cargo test -p rascal-core` → 69 tests OK; clippy del núcleo sin avisos; `cargo check -p rascal-app` sin avisos nuevos; `pnpm typecheck` limpio; `pnpm e2e` pasa (ahora empieza desde una tarea y comprueba el roadmap y el conflicto); selector, visor de diff, check y Claude en el panel probados en la app con `ui-lab` (SPEC-003, SPEC-004, MEJORAS §1).
 
 El test `pty::tests::powershell_tab_accepts_prediction_or_completes` dependía del tiempo: con la máquina cargada, la predicción no llegaba a pintarse antes de Tab. Ahora espera a verla.
 
@@ -44,11 +45,19 @@ Pendientes de Codex: comprobar el modelo al abrir la sesión (el modelo efectivo
 
 ## Siguiente trabajo, en orden
 
-1. Según [DISENO-Y-VISUALIZACION §Orden propuesto](product/DISENO-Y-VISUALIZACION.md): spike 6 ampliado (Chromium con perfil persistente, captura y extracción de estilos), `DESIGN.md` de Rascal, trazas OTel al lanzar servicios.
+Primero se cierra la **Fase 1 · MVP local usable** de [PRODUCT_BLUEPRINT §14](product/PRODUCT_BLUEPRINT.md). Lo de diseño (spike 6, `DESIGN.md`, OTel) es de las fases 2 y 3 y va después.
+
+1. Registro de proyectos desde la app (resto de SPEC-001): validar raíz Git y commit base, no duplicar rutas equivalentes, selector de proyecto.
+2. Notificaciones de escritorio (`tauri-plugin-notification`): aprobación pendiente, turno terminado, check terminado.
+3. Abrir en VS Code el proyecto o el worktree del intento.
+4. Segundo agente en uso real o revisión cruzada (Codex está en pausa; decidir con el usuario).
+5. Caso de aceptación integral en Averyn: frontend y API como servicios, ciclo de tarea con dos agentes y QA.
+6. Spike 7: RAM en reposo frente a Electron en build release.
+7. Después, según [DISENO-Y-VISUALIZACION §Orden propuesto](product/DISENO-Y-VISUALIZACION.md): spike 6 ampliado, `DESIGN.md` de Rascal, trazas OTel.
 
 ## Cómo probar en la app sin tocar repos reales
 
-**Automático:** `pnpm e2e` recorre intento, aprobación, diff, check y cierre con un Claude simulado y datos en una carpeta temporal (SPEC-004). Necesita libres los puertos 1420 y 9334. Las variables `RASCAL_DATA_DIR`, `RASCAL_WORKTREES` y `RASCAL_CLAUDE` sirven también para probar a mano sin tocar `%APPDATA%`.
+**Automático:** `pnpm e2e` recorre tarea, intento, aprobación, diff, check, cierre y roadmap con un Claude simulado y datos en una carpeta temporal (SPEC-004). Necesita libres los puertos 1420 y 9334. Las variables `RASCAL_DATA_DIR`, `RASCAL_WORKTREES` y `RASCAL_CLAUDE` sirven también para probar a mano sin tocar `%APPDATA%`.
 
 **A mano.** Lo que se hizo para la capa de intentos (ver SPEC-003):
 
@@ -63,7 +72,8 @@ Ojo: editar archivos de `src-tauri` o `crates/rascal-core` con `tauri dev` en ma
 | Qué | Dónde |
 |---|---|
 | Proyectos (con `services`, `check` y `claude`) | `%APPDATA%\dev.rascal.app\projects.json` |
-| Base de intentos, checks y cierres | `%APPDATA%\dev.rascal.app\rascal.sqlite` (esquema v2) |
+| Base de intentos, checks, cierres, tareas y exportaciones | `%APPDATA%\dev.rascal.app\rascal.sqlite` (esquema v3) |
+| Roadmap exportado | `<raíz del proyecto>\docs\rascal-tasks.md` (solo si el proyecto tiene tareas) |
 | Registros de procesos por intento | `%APPDATA%\dev.rascal.app\attempts\<id>.json` |
 | Worktrees | `%USERPROFILE%\.rascal\worktrees\<proyecto>\<intento>` (rama `rascal/<intento>`) |
 | Laboratorios de spikes | `%USERPROFILE%\.rascal-lab\` |

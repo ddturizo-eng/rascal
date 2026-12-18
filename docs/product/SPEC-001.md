@@ -27,3 +27,68 @@ Registrar proyectos Git locales y conservar tareas, estado y evidencia entre ape
 - Abrir el mismo repo por una ruta equivalente y comprobar que no se duplica el registro.
 - Simular un cierre doble, una escritura denegada y una caída entre la escritura del Markdown y la confirmación local. Debe quedar un solo cierre y converger la exportación tras reintentar.
 - Colocar un archivo ajeno en el destino y comprobar que la app no lo sobrescribe.
+
+## Implementación (2026-12-18)
+
+Tareas y roadmap exportado. Pendiente de esta spec: el registro de proyectos desde la app (validar raíz Git y no duplicar rutas equivalentes). Hoy los proyectos siguen viniendo de `projects.json`.
+
+**Núcleo** (`crates/rascal-core/src/task.rs`, esquema SQLite v3):
+
+- Tabla `tasks` con clave estable por proyecto (`RAS-1`, `AVE-2`: hasta tres letras del id del proyecto y un número), título y criterio de aceptación, ambos obligatorios. Una tarea cerrada no se edita.
+- Un intento pertenece a la tarea cuya clave coincide con su campo `task` en el mismo proyecto. Su rama sale de la clave: `rascal/RAS-1-1`.
+- **El estado de la tarea se deriva de sus intentos**, no se guarda aparte, así que no puede desincronizarse. Sin intentos queda `pendiente`. Con un intento cerrado queda `cerrada`. Si no, manda el último intento:
+  - `creating`, `ready`, `active` o `checking` dan `en ejecución`.
+  - `stopped` da `en revisión`.
+  - `blocked` o `failed` dan `bloqueada`.
+- El reintento explícito es un intento nuevo de la misma tarea. Un intento interrumpido que la reconciliación deja en `stopped` cuenta como `en revisión`: sus cambios se pueden revisar o reintentar.
+- Una tarea cerrada no admite intentos nuevos. El cierre de un intento se rechaza, en la misma transacción, si otro intento de la tarea ya cerró: queda **un solo cierre**. La evidencia es la del intento (`closures` y `checks`, SPEC-004).
+
+**Exportación** a `docs/rascal-tasks.md` en el checkout principal:
+
+- Contiene clave, título y estado, sin logs, credenciales ni evidencias. El contenido es determinista (sin fechas). Solo se crea si el proyecto tiene alguna tarea.
+- En lugar de una marca de "pendiente" escrita en la misma transacción, la exportación está pendiente siempre que el hash del Markdown vigente difiera del último escrito. Un cambio visible no se puede perder aunque Rascal caiga, y cada pasada regenera desde el estado vigente.
+- La escritura sigue este orden:
+  1. Anota el hash que va a escribir (`pending_hash`).
+  2. Escribe un temporal en la misma carpeta.
+  3. Lo renombra encima del destino.
+  4. Confirma el hash (`last_hash`).
+
+  Si Rascal cae entre el renombrado y la confirmación, el archivo se reconoce como propio y converge en la siguiente pasada.
+- Serializada con un candado. Corre tras crear o editar una tarea y en una pasada cada 2 s, porque el estado cambia con los intentos. Si no hay nada nuevo, no toca el disco.
+- Si el destino tiene un hash que no es ni el último ni el pendiente, es un archivo ajeno o se editó fuera:
+  - No se toca, y la exportación queda `en conflicto` sin reintentos automáticos.
+  - Mientras dure el conflicto, `agent_start` y `check_run` se rechazan con el motivo.
+  - El usuario decide en el panel: **Sobrescribir** (pide confirmación) o **Pausar exportación**. Pausar deja el archivo como está y libera agentes y checks; **Reanudar** vuelve a exportar.
+- Si la ruta es inaccesible o el archivo está ocupado, la exportación queda `con error` y conserva el archivo anterior. Se reintenta sola y no bloquea agentes.
+
+**App:** comandos `tasks_list`, `task_create`, `task_update` y `tasks_export` (`overwrite`, `pause`, `resume`) en `src-tauri/src/tasks.rs`. El panel **Tareas** (`ui/src/tasks/TasksPanel.tsx`) ofrece:
+
+- Lista con estado, detalle con criterio e intentos, y alta y edición de tareas.
+- **Empezar** o **Nuevo intento**: crea un intento de la tarea con el agente preferido y abre la sesión.
+- Barra de exportación con las decisiones de conflicto.
+
+El panel de agente y el de tareas comparten el proyecto elegido (`useCurrentProject`). El panel se abre desde "Tareas" en la navegación y sustituye al marcador "Detalle" en el layout Build por defecto.
+
+**Pruebas:**
+
+- `cargo test -p rascal-core` (69). `task::tests` cubre:
+  - claves por proyecto;
+  - estados derivados;
+  - tarea cerrada sin intentos nuevos;
+  - convergencia tras un cambio;
+  - edición externa y archivo ajeno sin sobrescribir;
+  - pausa y sobrescritura;
+  - caída entre escritura y confirmación;
+  - destino que no se puede escribir.
+
+  `check::tests::a_task_closes_once_even_with_parallel_attempts` cubre el cierre doble con intentos en paralelo.
+- `pnpm e2e` ahora empieza por el panel Tareas:
+  1. Crea `E2E-1` y comprueba que el roadmap dice `Pendiente`.
+  2. Empieza el intento `E2E-1-1` desde la tarea y comprueba `En ejecución`.
+  3. Recorre el flujo de SPEC-004.
+  4. Comprueba la tarea `Cerrada` y el roadmap al día.
+  5. Edita el roadmap fuera de Rascal y comprueba el conflicto: el archivo no se toca y `agent_start` se rechaza. Termina pausando la exportación.
+
+  `--keep` guarda además `final.png`.
+
+Fuera de alcance por ahora: borrar tareas, dependencias entre tareas (Task Board con DAG, fase 2) y elegir otra ruta de exportación.
