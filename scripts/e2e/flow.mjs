@@ -137,13 +137,17 @@ async function main() {
     JSON.stringify([{ id: PROJECT, name: "E2E", root: repo, shell: null, services: [], check: { program: "node", args: ["check.cjs"], timeoutSecs: 60 } }], null, 2),
   );
 
+  // Avisos apagados: se anotan en avisos.jsonl sin salir en el escritorio de quien corre la prueba.
+  writeFileSync(join(data, "settings.json"), JSON.stringify({ notifications: false }));
   const appLog = join(tmp, "app.log");
+  const notifyLog = join(tmp, "avisos.jsonl");
   const out = (await import("node:fs")).openSync(appLog, "w");
   const env = {
     ...process.env,
     RASCAL_DATA_DIR: data,
     RASCAL_WORKTREES: worktrees,
     RASCAL_CLAUDE: join(HERE, "fake-claude.cmd"),
+    RASCAL_NOTIFY_LOG: notifyLog,
     WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${CDP_PORT}`,
   };
   log("lanzando `pnpm tauri dev` (la primera vez compila)…");
@@ -328,6 +332,23 @@ async function main() {
       await until("exportación en pausa", "document.querySelector('.tk-export')?.innerText.includes('en pausa')");
       if (readFileSync(roadmap, "utf8") !== "notas mías\n") throw new Error("pausar tocó el archivo");
     });
+    await step("avisos de escritorio: aprobación, turno y checks, sin falsos", async () => {
+      const avisos = existsSync(notifyLog) ? readFileSync(notifyLog, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : [];
+      const kinds = avisos.map((a) => a.kind);
+      const expect = ["checkFailed", "approval", "turnDone", "checkPassed"];
+      if (JSON.stringify(kinds) !== JSON.stringify(expect)) throw new Error(`avisos ${JSON.stringify(kinds)}, se esperaban ${JSON.stringify(expect)}`);
+      if (avisos[1].body !== "Claude pide cambiar un archivo: saludo.txt") throw new Error("texto de la aprobación: " + avisos[1].body);
+      if (avisos.some((a) => a.shown)) throw new Error("con los avisos apagados se mostró uno");
+      // La preferencia se lee de settings.json y el interruptor del menú la cambia y la guarda.
+      if ((await page.eval("window.__TAURI_INTERNALS__.invoke('notifications_get')")) !== false) throw new Error("no se leyó la preferencia guardada");
+      await page.eval("window.__TAURI_INTERNALS__.invoke('notifications_set', { enabled: true })");
+      const saved = JSON.parse(readFileSync(join(data, "settings.json"), "utf8"));
+      await page.eval("window.__TAURI_INTERNALS__.invoke('notifications_set', { enabled: false })");
+      if (saved.notifications !== true) throw new Error("notifications_set no guardó: " + JSON.stringify(saved));
+      if (!avisos.every((a) => a.title === "Rascal · E2E" && a.project === PROJECT)) throw new Error("título o proyecto: " + JSON.stringify(avisos[0]));
+      if (!avisos[3].body.includes(`${TASK}-1`)) throw new Error("el aviso del check no nombra el intento: " + avisos[3].body);
+    });
+
     await step("registrar proyectos: duplicado, worktree, alta, cambio y baja", async () => {
       const repo2 = join(tmp, "segundo");
       mkdirSync(join(repo2, "src"), { recursive: true });

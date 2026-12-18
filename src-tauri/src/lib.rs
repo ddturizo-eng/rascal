@@ -10,6 +10,7 @@ use tauri::{AppHandle, Manager, RunEvent, State};
 
 mod agent;
 mod checks;
+mod notify;
 mod services;
 mod tasks;
 
@@ -368,6 +369,8 @@ pub fn run() {
     let app = tauri::Builder::default()
         // Selector de carpeta para registrar proyectos.
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
+        .manage(notify::Notifier::default())
         .manage(PtyManager::new())
         .manage(Scrollback::default())
         .manage(rascal_core::process::Supervisor::new())
@@ -378,6 +381,7 @@ pub fn run() {
             let handle = app.handle().clone();
             std::thread::spawn(move || agent::init(&handle));
             tasks::start_export_loop(app.handle().clone());
+            notify::init(app.handle());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -418,6 +422,8 @@ pub fn run() {
             checks::check_run,
             checks::check_cancel,
             checks::attempt_close,
+            notify::notifications_get,
+            notify::notifications_set,
             tasks::tasks_list,
             tasks::task_create,
             tasks::task_update,

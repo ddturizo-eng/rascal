@@ -167,9 +167,26 @@ pub fn check_run(app: AppHandle, agents: State<'_, Agents>, checks: State<'_, Ch
     }
     checks.running.lock().unwrap().remove(&id);
     if let Ok(a) = store.get(id) {
+        if let Ok(run) = &result {
+            notify_check(&app, &project, &a.name, run);
+        }
         agents.refresh_attempt(&project, a);
     }
     result
+}
+
+/// Aviso al terminar un check, salvo si lo canceló el usuario.
+fn notify_check(app: &AppHandle, project: &str, attempt: &str, run: &CheckRun) {
+    use crate::notify::{notify, Kind};
+    use rascal_core::check::CheckState;
+    let (kind, what) = match run.state {
+        CheckState::Passed => (Kind::CheckPassed, "pasó: ya puedes aprobar y cerrar"),
+        CheckState::Failed => (Kind::CheckFailed, "falló"),
+        CheckState::NotRunnable => (Kind::CheckFailed, "no se pudo ejecutar"),
+        CheckState::Interrupted => (Kind::CheckFailed, "se interrumpió (tiempo agotado)"),
+        CheckState::Cancelled | CheckState::Running => return,
+    };
+    notify(app, project, kind, &format!("El check del intento {attempt} {what}."));
 }
 
 /// Pide cancelar el check en curso del intento que muestra el panel.

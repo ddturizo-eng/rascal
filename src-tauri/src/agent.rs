@@ -535,9 +535,32 @@ fn open_session(app: &AppHandle, agents: &Agents, project: &str, mode: Mode, att
     Ok(())
 }
 
+/// Texto del aviso de una aprobación: lo mismo que dice la tarjeta del panel, más el detalle.
+fn approval_text(label: &str, a: &adapter::ApprovalPrompt) -> String {
+    let what = match a.kind.as_str() {
+        "command" => format!("{label} pide ejecutar un comando"),
+        "fileChange" => format!("{label} pide cambiar un archivo"),
+        _ => format!("{label} pide usar {}", a.tool.as_deref().unwrap_or("una herramienta")),
+    };
+    // Un archivo se nombra relativo a la carpeta del intento: la ruta completa no cabe en el aviso.
+    let file = (a.kind == "fileChange").then(|| a.command.as_deref()).flatten().map(|p| {
+        let path = std::path::Path::new(p);
+        a.cwd.as_deref().and_then(|c| path.strip_prefix(c).ok()).or_else(|| path.file_name().map(std::path::Path::new)).unwrap_or(path).to_string_lossy().into_owned()
+    });
+    match file.as_deref().or(a.command.as_deref()).or(a.reason.as_deref()).map(str::trim).filter(|t| !t.is_empty()) {
+        Some(detail) => {
+            let short: String = detail.chars().take(120).collect();
+            format!("{what}: {short}")
+        }
+        None => format!("{what}."),
+    }
+}
+
 /// Lee los eventos del agente hasta que se cierre o la sesión deje de usarlo.
 fn pump(app: AppHandle, project: String, attempt_id: i64, server: Arc<dyn AgentSession>) {
+    use crate::notify::{notify, Kind};
     let agents = app.state::<Agents>();
+    let label = server.kind().label();
     let ours = |agents: &Agents| agents.sessions.lock().unwrap().get(&project).and_then(|s| s.server.clone()).is_some_and(|c| Arc::ptr_eq(&c, &server));
     loop {
         let Some(ev) = server.next_event(Duration::from_millis(500)) else {
@@ -549,20 +572,31 @@ fn pump(app: AppHandle, project: String, attempt_id: i64, server: Arc<dyn AgentS
         match ev {
             adapter::AgentEvent::Item(item) => agents.update(&project, |s| s.upsert(item)),
             adapter::AgentEvent::Delta { item_id, delta } => agents.delta(&project, &item_id, &delta),
-            adapter::AgentEvent::Approval(a) => agents.update(&project, |s| s.view.approvals.push(a)),
+            adapter::AgentEvent::Approval(a) => {
+                notify(&app, &project, Kind::Approval, &approval_text(label, &a));
+                agents.update(&project, |s| s.view.approvals.push(a));
+            }
             adapter::AgentEvent::ApprovalResolved { request_id } => agents.update(&project, |s| s.view.approvals.retain(|a| a.request_id != request_id)),
             adapter::AgentEvent::TurnStarted { turn } => agents.update(&project, |s| s.view.state = AgentState::Running { turn }),
-            adapter::AgentEvent::TurnEnded { error, interrupted } => agents.update(&project, |s| {
-                if matches!(s.view.state, AgentState::Running { .. }) {
-                    s.view.state = AgentState::Idle;
+            adapter::AgentEvent::TurnEnded { error, interrupted } => {
+                // Un turno cancelado lo pidió el usuario: no se avisa.
+                match (&error, interrupted) {
+                    (Some(e), _) => notify(&app, &project, Kind::TurnFailed, &format!("El turno de {label} falló: {e}")),
+                    (None, false) => notify(&app, &project, Kind::TurnDone, &format!("{label} terminó el turno.")),
+                    (None, true) => {}
                 }
-                s.view.approvals.clear();
-                match (error, interrupted) {
-                    (Some(e), _) => s.push(notice(&format!("El turno falló: {e}"))),
-                    (None, true) => s.push(notice("Turno cancelado.")),
-                    _ => {}
-                }
-            }),
+                agents.update(&project, |s| {
+                    if matches!(s.view.state, AgentState::Running { .. }) {
+                        s.view.state = AgentState::Idle;
+                    }
+                    s.view.approvals.clear();
+                    match (error, interrupted) {
+                        (Some(e), _) => s.push(notice(&format!("El turno falló: {e}"))),
+                        (None, true) => s.push(notice("Turno cancelado.")),
+                        _ => {}
+                    }
+                })
+            }
             adapter::AgentEvent::Usage(limits) => agents.update(&project, |s| s.view.limits = Some(limits)),
             adapter::AgentEvent::Stats(stats) => agents.update(&project, |s| {
                 s.view.session_cost_usd += stats.cost_usd.unwrap_or(0.0);
@@ -579,7 +613,7 @@ fn pump(app: AppHandle, project: String, attempt_id: i64, server: Arc<dyn AgentS
             adapter::AgentEvent::Notice(text) => agents.update(&project, |s| s.push(notice(&text))),
             adapter::AgentEvent::Closed => {
                 if ours(&agents) {
-                    let label = server.kind().label();
+                    notify(&app, &project, Kind::AgentClosed, &format!("El proceso de {label} se cerró."));
                     agents.update(&project, |s| s.push(notice(&format!("El proceso de {label} se cerró."))));
                     agents.stop(&project);
                 }
