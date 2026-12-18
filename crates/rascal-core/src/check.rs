@@ -166,6 +166,12 @@ pub struct Closure {
     pub check_id: i64,
     pub fingerprint: String,
     pub approved_at: i64,
+    /// Commit de la rama del intento con lo aprobado (`None` si se aprobó sin cambios).
+    pub commit: Option<String>,
+    /// Rama del checkout principal donde se integró, commit del merge y cuándo.
+    pub merged_into: Option<String>,
+    pub merge_commit: Option<String>,
+    pub merged_at: Option<i64>,
 }
 
 /// Estado del check de un intento frente a sus cambios actuales.
@@ -257,9 +263,22 @@ impl Attempts {
 
     pub fn closure(&self, attempt_id: i64) -> Result<Option<Closure>, String> {
         let conn = self.conn.lock().unwrap();
-        conn.query_row("SELECT attempt_id, check_id, fingerprint, approved_at FROM closures WHERE attempt_id = ?1", [attempt_id], |r| {
-            Ok(Closure { attempt_id: r.get(0)?, check_id: r.get(1)?, fingerprint: r.get(2)?, approved_at: r.get(3)? })
-        })
+        conn.query_row(
+            "SELECT attempt_id, check_id, fingerprint, approved_at, commit_sha, merged_into, merge_sha, merged_at FROM closures WHERE attempt_id = ?1",
+            [attempt_id],
+            |r| {
+                Ok(Closure {
+                    attempt_id: r.get(0)?,
+                    check_id: r.get(1)?,
+                    fingerprint: r.get(2)?,
+                    approved_at: r.get(3)?,
+                    commit: r.get(4)?,
+                    merged_into: r.get(5)?,
+                    merge_commit: r.get(6)?,
+                    merged_at: r.get(7)?,
+                })
+            },
+        )
         .optional()
         .map_err(db_err)
     }
@@ -492,6 +511,54 @@ impl Attempts {
         }
         let files = serde_json::to_string(&review.files).map_err(|e| e.to_string())?;
         let approved_at = now_ms();
+        // Lo aprobado queda en un commit de la rama del intento, con exactamente los archivos y
+        // bytes que pasó el check. Si algo no cuadra o la base de datos falla, se deshace.
+        let head_before = git::git(&a.worktree, &["rev-parse", "HEAD"])?.trim().to_string();
+        let commit = if review.files.is_empty() { None } else { Some(self.commit_reviewed(&a, &review, check_id)?) };
+        let undo = || {
+            if commit.is_some() {
+                let _ = git::git(&a.worktree, &["reset", "-q", "--mixed", &head_before]);
+            }
+        };
+        let result = self.record_closure(&a, check_id, &review, &files, approved_at, commit.as_deref());
+        if result.is_err() {
+            undo();
+        }
+        result
+    }
+
+    /// Commit de lo revisado en la rama del intento. Comprueba después que el commit tiene las
+    /// mismas rutas y contenidos que la revisión y que no queda nada fuera.
+    fn commit_reviewed(&self, a: &Attempt, review: &git::Review, check_id: i64) -> Result<String, String> {
+        let title = match a.task.as_deref() {
+            Some(key) => {
+                let conn = self.conn.lock().unwrap();
+                let title: Option<String> =
+                    conn.query_row("SELECT title FROM tasks WHERE project = ?1 AND key = ?2", params![a.project, key], |r| r.get(0)).optional().map_err(db_err)?;
+                format!("{key}: {}", title.unwrap_or_else(|| a.name.clone()))
+            }
+            None => format!("Intento {}", a.name),
+        };
+        let message = format!(
+            "{title}\n\nIntento {} aprobado en Rascal con el check #{check_id} (huella {}).\n\nRascal-Attempt: {}\nRascal-Check: {check_id}",
+            a.name,
+            &review.fingerprint[..12],
+            a.name
+        );
+        let head_before = git::git(&a.worktree, &["rev-parse", "HEAD"])?.trim().to_string();
+        let sha = git::commit_all(&a.worktree, &message)?;
+        let reviewed: Vec<(String, Option<String>)> = review.files.iter().map(|f| (f.path.clone(), f.sha256.clone())).collect();
+        let committed = git::committed_files(&a.worktree, &a.base_commit, &sha);
+        let leftover = git::git(&a.worktree, &["status", "--porcelain"]).map(|s| !s.trim().is_empty());
+        if committed.as_ref().ok() != Some(&reviewed) || leftover != Ok(false) {
+            let _ = git::git(&a.worktree, &["reset", "-q", "--mixed", &head_before]);
+            return Err("el commit no coincide con lo revisado (¿cambió algo durante la aprobación?): se deshizo; vuelve a ejecutar el check".into());
+        }
+        Ok(sha)
+    }
+
+    fn record_closure(&self, a: &Attempt, check_id: i64, review: &git::Review, files: &str, approved_at: i64, commit: Option<&str>) -> Result<Closure, String> {
+        let id = a.id;
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction().map_err(db_err)?;
         let n = tx
@@ -522,15 +589,52 @@ impl Attempts {
             }
         }
         tx.execute(
-            "INSERT INTO closures (attempt_id, check_id, fingerprint, diff, files, approved_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![id, check_id, review.fingerprint, review.diff, files, approved_at],
+            "INSERT INTO closures (attempt_id, check_id, fingerprint, diff, files, approved_at, commit_sha) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![id, check_id, review.fingerprint, review.diff, files, approved_at, commit],
         )
         .map_err(|e| match e {
             rusqlite::Error::SqliteFailure(f, _) if f.code == rusqlite::ErrorCode::ConstraintViolation => "el intento ya está cerrado".to_string(),
             e => db_err(e),
         })?;
         tx.commit().map_err(db_err)?;
-        Ok(Closure { attempt_id: id, check_id, fingerprint: review.fingerprint, approved_at })
+        Ok(Closure {
+            attempt_id: id,
+            check_id,
+            fingerprint: review.fingerprint.clone(),
+            approved_at,
+            commit: commit.map(String::from),
+            merged_into: None,
+            merge_commit: None,
+            merged_at: None,
+        })
+    }
+
+    /// Integra el commit aprobado del intento en la rama actual del checkout principal
+    /// ([`git::merge_branch`]). Solo intentos cerrados con commit y sin integrar.
+    pub fn integrate(&self, id: i64) -> Result<Closure, String> {
+        let a = self.get(id)?;
+        let c = self.closure(id)?.ok_or("el intento no está aprobado: apruébalo y ciérralo antes de integrar")?;
+        let commit = c.commit.clone().ok_or("el intento se aprobó sin cambios: no hay nada que integrar")?;
+        if let Some(into) = &c.merged_into {
+            return Err(format!("el intento ya está integrado en {into}"));
+        }
+        // La rama no debe haberse movido desde la aprobación: se integra lo aprobado, no otra cosa.
+        let tip = git::resolve_commit(&a.repo, &a.branch)?;
+        if tip != commit {
+            return Err(format!("la rama {} cambió desde la aprobación: no se integra", a.branch));
+        }
+        let target = git::current_branch(&a.repo)?;
+        let title = git::git(&a.repo, &["log", "-1", "--format=%s", &commit])?.trim().to_string();
+        let merge = git::merge_branch(&a.repo, &a.branch, &format!("Integra {}: {title}\n\nRascal-Attempt: {}", a.name, a.name))?;
+        let at = now_ms();
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE closures SET merged_into = ?2, merge_sha = ?3, merged_at = ?4 WHERE attempt_id = ?1 AND merged_at IS NULL",
+            params![id, target, merge, at],
+        )
+        .map_err(db_err)?;
+        drop(conn);
+        self.closure(id)?.ok_or_else(|| "el cierre desapareció".into())
     }
 }
 
@@ -656,6 +760,41 @@ mod tests {
         assert!(store.close(b.id, rb.id, &ok.definition_hash()).unwrap_err().contains("otro intento"));
         assert_eq!(store.get(b.id).unwrap().state, AttemptState::Ready, "la transacción se deshace");
         assert_eq!(store.task(t.id).unwrap().state, crate::task::TaskState::Closed);
+    }
+
+    #[test]
+    fn approving_commits_the_reviewed_state_and_integrating_merges_it_once() {
+        let (store, a) = setup("chk-merge");
+        fs::write(a.worktree.join("nuevo.txt"), "hola\n").unwrap();
+        let ok = spec("git", &["--version"]);
+        let r = run(&store, a.id, &ok);
+        let c = store.close(a.id, r.id, &ok.definition_hash()).unwrap();
+        let sha = c.commit.clone().expect("commit de lo aprobado");
+        assert_eq!(crate::git::resolve_commit(&a.repo, &a.branch).unwrap(), sha);
+        let msg = crate::git::git(&a.repo, &["log", "-1", "--format=%B", &sha]).unwrap();
+        assert!(msg.starts_with("CHK: ") && msg.contains(&format!("Rascal-Check: {}", r.id)), "{msg}");
+        let files = crate::git::git(&a.repo, &["show", "--name-only", "--format=", &sha]).unwrap();
+        assert_eq!(files.lines().collect::<Vec<_>>(), ["a.txt", "nuevo.txt"]);
+        assert!(crate::git::git(&a.worktree, &["status", "--porcelain"]).unwrap().trim().is_empty());
+
+        let m = store.integrate(a.id).unwrap();
+        assert_eq!(m.merged_into.as_deref(), Some("main"));
+        assert_eq!(fs::read_to_string(a.repo.join("nuevo.txt")).unwrap(), "hola\n");
+        assert_eq!(store.closure(a.id).unwrap().unwrap().merge_commit, m.merge_commit);
+        assert!(store.integrate(a.id).unwrap_err().contains("ya está integrado"));
+    }
+
+    #[test]
+    fn integration_refuses_unapproved_or_moved_attempts() {
+        let (store, a) = setup("chk-moved");
+        assert!(store.integrate(a.id).unwrap_err().contains("no está aprobado"));
+        let ok = spec("git", &["--version"]);
+        let r = run(&store, a.id, &ok);
+        store.close(a.id, r.id, &ok.definition_hash()).unwrap();
+        // Alguien añade un commit a la rama después de aprobar: no se integra.
+        fs::write(a.worktree.join("extra.txt"), "x\n").unwrap();
+        crate::git::commit_all(&a.worktree, "extra").unwrap();
+        assert!(store.integrate(a.id).unwrap_err().contains("cambió desde la aprobación"));
     }
 
     /// Repo del primer intento del proyecto `demo` (el de `setup`).

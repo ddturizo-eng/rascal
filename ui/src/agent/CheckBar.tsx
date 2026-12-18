@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Channel, invoke } from "@tauri-apps/api/core";
-import { CircleCheck, Lock, Pencil, Play, ScrollText, ShieldCheck, Square } from "lucide-react";
+import { CircleCheck, Lock, Pencil, Play, ScrollText, ShieldCheck, Square, GitMerge } from "lucide-react";
 import type { Attempt } from "./store";
 
 /** Espejo de `rascal_core::check::CheckRun`. */
@@ -37,7 +37,17 @@ interface CheckInfo {
     fingerprint: string | null;
     valid: boolean;
     reason: string | null;
-    closure: { attemptId: number; checkId: number; fingerprint: string; approvedAt: number } | null;
+    closure: {
+      attemptId: number;
+      checkId: number;
+      fingerprint: string;
+      approvedAt: number;
+      /** Commit de la rama del intento con lo aprobado; `null` si se aprobó sin cambios. */
+      commit: string | null;
+      mergedInto: string | null;
+      mergeCommit: string | null;
+      mergedAt: number | null;
+    } | null;
   };
 }
 
@@ -303,8 +313,8 @@ export function CheckBar({ project, attempt }: { project: string; attempt: Attem
     if (!last) return;
     const ok = confirm(
       `Cerrar el intento ${attempt.name} con el check #${last.id} (huella ${(last.fingerprintAfter ?? "").slice(0, 12)}).\n\n` +
-        "El diff actual queda guardado como evidencia y no se podrán abrir más sesiones ni checks en este intento. " +
-        "Rascal no integra ni hace push: la rama queda para ti.\n\n¿Aprobar y cerrar?",
+        `Se hace un commit en ${attempt.branch} con exactamente estos cambios y el diff queda como evidencia. ` +
+        "No se podrán abrir más sesiones ni checks en este intento. Integrarlo en tu rama es un paso aparte; Rascal nunca hace push.\n\n¿Aprobar y cerrar?",
     );
     if (!ok) return;
     setError(null);
@@ -315,6 +325,32 @@ export function CheckBar({ project, attempt }: { project: string; attempt: Attem
     }
     await load();
   };
+
+  const integrate = async () => {
+    const root = await invoke<{ id: string; root: string }[]>("projects_list").then((ps) => ps.find((p) => p.id === project)?.root ?? "", () => "");
+    const ok = confirm(
+      `Integrar ${attempt.branch} en ${target ?? "la rama actual"} del checkout principal${root ? ` (${root})` : ""}.\n\n` +
+        "Se crea un commit de merge. Tus cambios locales no se tocan: si el merge los pisaría o hay conflicto, no se cambia nada. Rascal no hace push.\n\n¿Integrar?",
+    );
+    if (!ok) return;
+    setError(null);
+    try {
+      await invoke("attempt_integrate", { project });
+    } catch (e) {
+      setError(String(e));
+    }
+    await load();
+    void loadTarget();
+  };
+
+  // Rama del checkout principal: allí va la integración.
+  const [target, setTarget] = useState<string | null>(null);
+  const loadTarget = () => invoke<string>("project_branch", { id: project }).then(setTarget, () => setTarget(null));
+  useEffect(() => {
+    void loadTarget();
+    addEventListener("focus", loadTarget);
+    return () => removeEventListener("focus", loadTarget);
+  }, [project]);
 
   const configured = info?.configured ?? null;
   const status = info?.status;
@@ -419,6 +455,32 @@ export function CheckBar({ project, attempt }: { project: string; attempt: Attem
             if (changed) void load();
           }}
         />
+      )}
+      {closure && (
+        <div className="ag-integrate">
+          {closure.mergedInto ? (
+            <span className="ag-integrate-done" title={closure.mergedAt ? new Date(closure.mergedAt).toLocaleString() : undefined}>
+              <GitMerge size={12} /> Integrado en <code>{closure.mergedInto}</code> · merge <code>{closure.mergeCommit?.slice(0, 7)}</code>
+            </span>
+          ) : closure.commit ? (
+            <>
+              <span className="ag-check-note">
+                Commit <code>{closure.commit.slice(0, 7)}</code> en <code>{attempt.branch}</code>
+              </span>
+              <span className="spacer" />
+              <button
+                className="tb-btn primary"
+                disabled={!target}
+                title={target ? `Merge de ${attempt.branch} en ${target}, en el checkout principal. Sin push.` : "El checkout principal no está en una rama"}
+                onClick={() => void integrate()}
+              >
+                <GitMerge size={12} /> Integrar en {target ?? "…"}
+              </button>
+            </>
+          ) : (
+            <span className="ag-check-note">Aprobado sin cambios: no hay nada que integrar.</span>
+          )}
+        </div>
       )}
       {running && <div className="ag-check-note">No edites el worktree mientras corre el check: cualquier cambio invalida el resultado.</div>}
       {detail && <div className="ag-check-note">{detail}</div>}

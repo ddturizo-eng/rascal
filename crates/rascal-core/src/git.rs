@@ -296,6 +296,110 @@ pub fn review(worktree: &Path, base: &str) -> Result<Review, String> {
     Ok(Review { base: base.to_string(), files, diff, fingerprint: sha256_hex(&material) })
 }
 
+/// Archivos que cambian entre `base` y `rev` (un commit), con el SHA-256 de su contenido en
+/// `rev` (`None` si se borró), ordenados por ruta. Sirve para comprobar que un commit contiene
+/// exactamente lo revisado: mismas rutas y mismos bytes que [`review`].
+pub fn committed_files(repo: &Path, base: &str, rev: &str) -> Result<Vec<(String, Option<String>)>, String> {
+    let status = split_nul(&git_bytes(repo, &["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-status", "-z", base, rev, "--"])?);
+    let mut out = Vec::new();
+    for c in status.chunks(2).filter(|c| c.len() == 2) {
+        let path = c[1].clone();
+        let sha = if c[0].starts_with('D') { None } else { Some(sha256_hex(&git_bytes(repo, &["cat-file", "blob", &format!("{rev}:{path}")])?)) };
+        out.push((path, sha));
+    }
+    out.sort();
+    Ok(out)
+}
+
+/// Prepara todo el worktree (`add -A`, respeta `.gitignore`) y hace un commit con `message`.
+/// Devuelve el hash nuevo. Usa la identidad y la firma que el usuario tenga configuradas en Git.
+pub fn commit_all(worktree: &Path, message: &str) -> Result<String, String> {
+    git(worktree, &["add", "-A", "--", "."])?;
+    git(worktree, &["commit", "-q", "--no-verify", "-m", message]).map_err(|e| {
+        if e.contains("Author identity unknown") || e.contains("Please tell me who you are") {
+            "Git no tiene tu nombre y correo: configura user.name y user.email (git config --global) y vuelve a aprobar".to_string()
+        } else {
+            format!("no se pudo hacer el commit: {e}")
+        }
+    })?;
+    Ok(git(worktree, &["rev-parse", "HEAD"])?.trim().to_string())
+}
+
+/// Rama que tiene el checkout principal, o error si está en un commit suelto.
+pub fn current_branch(root: &Path) -> Result<String, String> {
+    git(root, &["symbolic-ref", "--quiet", "--short", "HEAD"])
+        .map(|b| b.trim().to_string())
+        .map_err(|_| "el repositorio principal no está en una rama (HEAD suelto): cámbiate a una rama para integrar".to_string())
+}
+
+/// Integra `branch` en la rama actual del checkout principal con un commit de merge.
+///
+/// El merge se calcula en memoria (`merge-tree --write-tree`): un conflicto no toca el checkout
+/// ni el índice, así que los cambios locales del usuario nunca pasan por `merge --abort` (que
+/// no siempre los puede reconstruir). Sin conflicto, el commit de merge se crea con
+/// `commit-tree` y se aplica con `merge --ff-only`, que se niega antes de tocar nada si pisaría
+/// un archivo con cambios locales. Devuelve el commit del merge.
+pub fn merge_branch(root: &Path, branch: &str, message: &str) -> Result<String, String> {
+    if git(root, &["rev-parse", "-q", "--verify", "MERGE_HEAD"]).is_ok() {
+        return Err("el repositorio principal tiene un merge a medias: termínalo o abórtalo antes de integrar".into());
+    }
+    let target = current_branch(root)?;
+    let ours = git(root, &["rev-parse", "HEAD"])?.trim().to_string();
+    let theirs = resolve_commit(root, branch)?;
+    if git(root, &["merge-base", "--is-ancestor", &theirs, &ours]).is_ok() {
+        return Err(format!("{branch} ya está integrada en {target}"));
+    }
+    // Salida: árbol en la primera línea; con conflicto, código 1 y las rutas en conflicto.
+    let out = match git(root, &["merge-tree", "--write-tree", "--name-only", "--no-messages", &ours, &theirs]) {
+        Ok(o) => o,
+        Err(e) => {
+            let files: Vec<String> = git_conflicts(root, &ours, &theirs);
+            return Err(if files.is_empty() {
+                format!("no se pudo calcular el merge: {e}")
+            } else {
+                format!("conflicto con {target} en {}: no se tocó nada. Crea un intento nuevo desde {target} o integra a mano", files.join(", "))
+            });
+        }
+    };
+    let tree = out.lines().next().unwrap_or("").trim().to_string();
+    if tree.is_empty() {
+        return Err("git merge-tree no devolvió un árbol".into());
+    }
+    let merge = git(root, &["commit-tree", &tree, "-p", &ours, "-p", &theirs, "-m", message])
+        .map_err(|e| {
+            if e.contains("Author identity unknown") || e.contains("Please tell me who you are") {
+                "Git no tiene tu nombre y correo: configura user.name y user.email (git config --global)".to_string()
+            } else {
+                format!("no se pudo crear el commit de merge: {e}")
+            }
+        })?
+        .trim()
+        .to_string();
+    git(root, &["merge", "--ff-only", "--no-verify", "--end-of-options", &merge]).map_err(|e| {
+        if e.contains("would be overwritten") || e.contains("sobrescrit") {
+            format!("tienes cambios locales en archivos que la integración toca; guárdalos o haz commit y vuelve a integrar. Git: {e}")
+        } else {
+            format!("no se pudo aplicar el merge en {target}: {e}")
+        }
+    })?;
+    Ok(merge)
+}
+
+/// Rutas en conflicto entre dos commits, según `merge-tree` (vacío si no las hay o si falla).
+fn git_conflicts(root: &Path, ours: &str, theirs: &str) -> Vec<String> {
+    let mut cmd = Command::new("git");
+    cmd.arg("-C").arg(root).args(["merge-tree", "--write-tree", "--name-only", "--no-messages", ours, theirs]).stdin(Stdio::null()).stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    match cmd.output() {
+        Ok(o) => String::from_utf8_lossy(&o.stdout).lines().skip(1).map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect(),
+        Err(_) => vec![],
+    }
+}
+
 /// Las dos versiones de un archivo para el visor de diff: la del commit base y la del worktree.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -393,6 +497,9 @@ pub(crate) mod tests {
         fs::write(dir.join("bin.dat"), [0u8, 1, 2, 3]).unwrap();
         git(&dir, &["init", "-q", "-b", "main"]).unwrap();
         git(&dir, &["config", "core.autocrlf", "false"]).unwrap();
+        git(&dir, &["config", "user.name", "t"]).unwrap();
+        git(&dir, &["config", "user.email", "t@example.invalid"]).unwrap();
+        git(&dir, &["config", "commit.gpgsign", "false"]).unwrap();
         git(&dir, &["add", "."]).unwrap();
         git(&dir, &["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "base"]).unwrap();
         dir
@@ -447,6 +554,54 @@ pub(crate) mod tests {
         assert_eq!(review(&repo, &base).unwrap().fingerprint, r2.fingerprint);
         // Revisar no prepara nada en el índice.
         assert!(git(&repo, &["diff", "--cached", "--name-only"]).unwrap().trim().is_empty());
+    }
+
+    #[test]
+    fn commit_and_merge_carry_exactly_the_reviewed_files() {
+        let repo = temp_repo("merge");
+        let base = resolve_commit(&repo, "HEAD").unwrap();
+        let wt = repo.with_extension("wt").join("m-1");
+        ensure_worktree(&repo, &wt, "rascal/m-1", &base).unwrap();
+        fs::write(wt.join("a.txt"), "dos\n").unwrap();
+        fs::write(wt.join("nuevo.txt"), "hola\n").unwrap();
+        fs::remove_file(wt.join("del.txt")).unwrap();
+        let r = review(&wt, &base).unwrap();
+        let head = commit_all(&wt, "m-1: prueba").unwrap();
+        let reviewed: Vec<_> = r.files.iter().map(|f| (f.path.clone(), f.sha256.clone())).collect();
+        assert_eq!(committed_files(&wt, &base, &head).unwrap(), reviewed);
+        assert!(git(&wt, &["status", "--porcelain"]).unwrap().trim().is_empty());
+
+        // Un cambio local sin relación en el checkout principal se respeta.
+        fs::write(repo.join("bin.dat"), [7u8, 7]).unwrap();
+        assert_eq!(current_branch(&repo).unwrap(), "main");
+        let merge = merge_branch(&repo, "rascal/m-1", "Integra m-1").unwrap();
+        assert_eq!(fs::read_to_string(repo.join("nuevo.txt")).unwrap(), "hola\n");
+        assert_eq!(fs::read(repo.join("bin.dat")).unwrap(), [7u8, 7]);
+        assert_eq!(git(&repo, &["rev-parse", "HEAD^2"]).unwrap().trim(), head);
+        assert_ne!(merge, head);
+
+        // Conflicto: se aborta y el checkout queda limpio en el commit del merge anterior.
+        let wt2 = repo.with_extension("wt").join("m-2");
+        ensure_worktree(&repo, &wt2, "rascal/m-2", &base).unwrap();
+        fs::write(wt2.join("a.txt"), "tres\n").unwrap();
+        commit_all(&wt2, "m-2").unwrap();
+        let e = merge_branch(&repo, "rascal/m-2", "Integra m-2").unwrap_err();
+        assert!(e.contains("conflicto") && e.contains("a.txt"), "{e}");
+        assert!(git(&repo, &["rev-parse", "-q", "--verify", "MERGE_HEAD"]).is_err());
+        assert_eq!(git(&repo, &["rev-parse", "HEAD"]).unwrap().trim(), merge);
+        assert_eq!(fs::read_to_string(repo.join("a.txt")).unwrap(), "dos\n");
+        assert_eq!(fs::read(repo.join("bin.dat")).unwrap(), [7u8, 7], "el cambio local sobrevive al conflicto");
+        assert!(merge_branch(&repo, "rascal/m-1", "otra vez").unwrap_err().contains("ya está integrada"));
+
+        // Un cambio local en un archivo que la integración toca: se niega sin tocar nada.
+        let wt3 = repo.with_extension("wt").join("m-3");
+        ensure_worktree(&repo, &wt3, "rascal/m-3", &merge).unwrap();
+        fs::write(wt3.join("nuevo.txt"), "otro\n").unwrap();
+        commit_all(&wt3, "m-3").unwrap();
+        fs::write(repo.join("nuevo.txt"), "mío\n").unwrap();
+        assert!(merge_branch(&repo, "rascal/m-3", "Integra m-3").unwrap_err().contains("cambios locales"));
+        assert_eq!(fs::read_to_string(repo.join("nuevo.txt")).unwrap(), "mío\n");
+        assert_eq!(git(&repo, &["rev-parse", "HEAD"]).unwrap().trim(), merge);
     }
 
     #[test]

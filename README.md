@@ -1,87 +1,147 @@
 <p align="center">
-  <img src="logo.png" alt="Rascal" width="128">
+  <img src="docs/brand/logo-mark.png" alt="" width="96">
 </p>
 
 <h1 align="center">Rascal</h1>
 
-<p align="center">Espacio de trabajo de escritorio para desarrollar con agentes de IA en Windows.</p>
+<p align="center">
+  <strong>Un espacio de trabajo de escritorio para programar con agentes de IA sin perder el control del repositorio.</strong>
+</p>
 
-Rascal reúne en una ventana lo que hoy está repartido entre el IDE, varias terminales, Codex, Claude Code y Git. Los agentes trabajan en un worktree propio por intento, cada acción sensible pasa por tu aprobación y una tarea solo se cierra con evidencia, no con lo que diga el agente.
+<p align="center">
+  <img alt="Plataforma: Windows 11" src="https://img.shields.io/badge/plataforma-Windows%2011-0D0F14">
+  <img alt="Tauri 2" src="https://img.shields.io/badge/Tauri-2-0D0F14">
+  <img alt="Rust" src="https://img.shields.io/badge/Rust-estable-0D0F14">
+  <img alt="Estado: pre-alfa" src="https://img.shields.io/badge/estado-pre--alfa-B4552D">
+</p>
 
-## Qué funciona hoy
+<p align="center">
+  <img src="docs/brand/screenshot.png" alt="Rascal: tarea cerrada con su check y el intento integrado en main" width="860">
+</p>
 
-- **Paneles acoplables** por actividad (Build, Review, Design), con un layout que se guarda.
-- **Terminales reales** (ConPTY) por proyecto, con reconexión y scrollback persistente.
-- **Servicios del proyecto** supervisados con Job Objects: logs, timeout y detención confirmada.
-- **Codex** (`codex app-server`) en el panel Sesión: turnos, aprobaciones, cancelación que confirma que no queda ningún proceso, y conversación que se reanuda incluso tras reiniciar.
-- **Intentos**: cada sesión trabaja en un worktree y una rama `rascal/<tarea>-<n>` creados desde la base que elijas. Tu carpeta del proyecto no se toca. El bloqueo vive en SQLite y se reconcilia al arrancar. La revisión lista los cambios frente a la base con una huella SHA-256.
-- **Claude Code** (`claude -p` con stream-json) controlado desde el núcleo, con el mismo cerco de procesos. Todavía no está en el panel.
+Rascal reúne en una ventana lo que hoy está repartido entre el editor, varias terminales, el agente y Git. Cada intento del agente trabaja en su propio worktree, las acciones sensibles pasan por tu aprobación y una tarea solo se cierra con evidencia: un check que pasó sobre exactamente los cambios que vas a aceptar.
+
+> **Estado:** pre-alfa. Lo usa su autor a diario en Windows 11 y tiene pruebas de extremo a extremo, pero todavía no hay instaladores ni versiones publicadas. Las interfaces y el formato de datos pueden cambiar.
+
+## Por qué
+
+Los agentes de código ya escriben buenos cambios. Lo difícil es todo lo demás: saber en qué carpeta tocaron, qué comandos ejecutaron, si las pruebas pasaron sobre la versión final y no sobre una anterior, y cómo llevar eso a tu rama sin pisar tu trabajo. Rascal se ocupa de esa parte.
+
+- **Aislamiento.** Cada intento vive en un worktree y una rama `rascal/<tarea>-<n>`. Tu checkout no se toca mientras el agente trabaja.
+- **Aprobación explícita.** Las ediciones y comandos del agente se aprueban o rechazan desde el panel, uno a uno.
+- **Evidencia, no promesas.** El check del proyecto se ejecuta sobre el worktree y deja una huella SHA-256 de los cambios. Si algo cambia después, el resultado deja de valer.
+- **Integración segura.** Al aprobar, lo revisado queda en un commit. Integrarlo en tu rama es un clic: Rascal calcula el merge en memoria y no toca nada si hay conflicto o si pisaría cambios locales. Nunca hace push.
+- **Procesos contenidos.** Agentes, checks y servicios corren dentro de Job Objects de Windows. Detener significa que no queda ningún proceso vivo, y se confirma.
+
+## Funciones
+
+| Área | Qué hace |
+|---|---|
+| **Agentes** | Claude Code (`claude -p`, stream-json) en el panel Sesión: turnos, aprobaciones, cancelación confirmada, conversación que se reanuda tras reiniciar y respuestas en Markdown. Uso de la cuenta (límites de 5 h y semanal, contexto). Codex (`codex app-server`) detrás del mismo contrato. |
+| **Tareas** | Clave estable y criterio de aceptación. El estado se deriva de sus intentos y el roadmap se exporta a `docs/rascal-tasks.md` con detección de conflictos. |
+| **Intentos** | Worktree y rama por intento desde la base que elijas. Bloqueo en SQLite, reconciliación al arrancar, diff por archivo (unificado o lado a lado) y huella de revisión. |
+| **Check y cierre** | Un comando por proyecto, validado y con límite de tiempo. Para cerrar se exige el último check, que haya pasado y que siga vigente. |
+| **Integración** | Commit de lo aprobado en la rama del intento y commit de merge en la rama actual del checkout principal, con un clic. |
+| **Terminales y servicios** | Terminales reales (ConPTY) con scrollback persistente. Servicios del proyecto (servidor de desarrollo, API) con logs y detención confirmada. |
+| **Proyectos** | Registro desde la app, con la raíz Git validada y sin duplicados. Shell y servicios configurables en Ajustes. |
+| **Escritorio** | Avisos cuando el agente pide aprobación o termina un turno. Abrir el proyecto o el intento en VS Code. Paneles acoplables por actividad (Build, Review, Design). |
 
 ## Requisitos
 
 - Windows 11
-- [Rust](https://rustup.rs) estable y las herramientas de compilación de MSVC
+- [Rust](https://rustup.rs) estable con las herramientas de compilación de MSVC
 - Node.js 24 y [pnpm](https://pnpm.io) (`corepack enable` usa la versión fijada en `package.json`)
-- Git
-- [Codex CLI](https://github.com/openai/codex) con sesión de ChatGPT (`codex login`) y el sandbox de Windows listo
-- Opcional: [Claude Code](https://code.claude.com) con su propia sesión (`claude auth login`)
+- Git 2.38 o posterior (la integración usa `git merge-tree --write-tree`)
+- [Claude Code](https://code.claude.com) con su sesión iniciada (`claude auth login`)
+- Opcional: [Codex CLI](https://github.com/openai/codex) con sesión de ChatGPT (`codex login`)
 
-## Arranque
+## Empezar
 
 ```powershell
+git clone https://github.com/ddturizo-eng/rascal.git
+cd rascal
 pnpm install
 pnpm tauri dev
 ```
 
-Los proyectos se configuran en `%APPDATA%\dev.rascal.app\projects.json`: id, nombre, raíz del repo y servicios (ejecutable, argumentos, puerto y timeout). La primera vez se crea con este repositorio. Los repositorios y servicios que registres deben ser de confianza: Rascal ejecuta sus comandos.
+Después, dentro de la app:
 
-Variables útiles:
+1. Registra un proyecto: el repositorio Git en el que quieres trabajar.
+2. En **Ajustes**, configura el check (por ejemplo `pnpm test`) y, si quieres, los servicios.
+3. Crea una tarea con su criterio de aceptación y pulsa **Empezar**: se crea el intento y se abre la sesión del agente.
+4. Revisa el diff, ejecuta el check y pulsa **Aprobar y cerrar**.
+5. Pulsa **Integrar en `<tu rama>`**. El push sigue siendo tuyo.
+
+> **Seguridad:** Rascal ejecuta los comandos de los proyectos que registras: el check, los servicios y lo que el agente pida y tú apruebes. Registra solo repositorios de confianza.
+
+## Configuración
+
+Los datos viven en `%APPDATA%\dev.rascal.app\`: `projects.json`, `settings.json`, la base `rascal.sqlite` y el scrollback. Los worktrees viven en `%USERPROFILE%\.rascal\worktrees\<proyecto>\<intento>`.
 
 | Variable | Para qué |
 |---|---|
-| `RASCAL_CODEX` | Ruta de `codex.exe`, si no es la que instala npm |
-| `RASCAL_CODEX_MODEL` | Modelo de Codex para Rascal, sin tocar `~/.codex/config.toml` |
 | `RASCAL_CLAUDE` | Ruta de `claude.exe`, si no es `%USERPROFILE%\.local\bin\claude.exe` |
+| `RASCAL_CLAUDE_MODEL` | Modelo de Claude para Rascal |
+| `RASCAL_CODEX` / `RASCAL_CODEX_MODEL` | Ruta y modelo de Codex, sin tocar `~/.codex/config.toml` |
+| `RASCAL_EDITOR` | Editor en lugar de VS Code |
+| `RASCAL_DATA_DIR` / `RASCAL_WORKTREES` | Otra carpeta de datos o de worktrees (útil para probar sin tocar los tuyos) |
+| `RASCAL_VIBRANCY` | Efecto de la ventana: `mica` (por defecto) u otro valor para desactivarlo |
 
-## Comprobaciones
+## Arquitectura
+
+```
+ui/                 React 19 · dockview · xterm.js · CodeMirror 6
+   │  comandos y eventos de Tauri
+src-tauri/          app de escritorio: estado, comandos, avisos
+   │
+crates/rascal-core  núcleo sin interfaz
+   ├─ contained     Job Objects, registro de procesos, cierre confirmado
+   ├─ codex/claude  clientes de los agentes y contrato AgentSession común
+   ├─ attempt/git   intentos, worktrees, revisión con huella, commit y merge
+   ├─ check/task    check con evidencia, tareas y roadmap en Markdown
+   └─ pty/services  terminales ConPTY y servicios supervisados
+```
+
+El núcleo no depende de Tauri y se prueba solo. Las decisiones están en [`docs/product`](docs/product), con los ADR y las especificaciones, y lo aprendido en cada prototipo en [`docs/spikes`](docs/spikes).
+
+## Desarrollo
 
 ```powershell
 pnpm typecheck
 cargo test -p rascal-core
-cargo check -p rascal-app
+cargo clippy -p rascal-core
+pnpm e2e
 ```
 
-Pruebas con los agentes reales, cada una en un repo descartable dentro de `%USERPROFILE%\.rascal-lab`:
+`pnpm e2e` arranca la app real con datos aislados y un Claude simulado, y la recorre por CDP: tarea, intento, aprobación, diff, check, cierre, integración, roadmap, avisos, ajustes y registro de proyectos. Con `--keep` guarda una captura por paso. Necesita libres los puertos 1420 y 9334.
+
+Las pruebas con agentes reales corren en repos descartables dentro de `%USERPROFILE%\.rascal-lab`:
 
 ```powershell
-cargo run -p rascal-core --example codex_spike
 cargo run -p rascal-core --example claude_spike
 ```
 
-## Estructura
+Para contribuir, lee [CONTRIBUTING.md](CONTRIBUTING.md).
 
-| Carpeta | Contenido |
-|---|---|
-| `crates/rascal-core` | Núcleo sin interfaz: PTY, procesos y Job Objects, clientes de Codex y Claude, Git, intentos |
-| `src-tauri` | App de escritorio: comandos y eventos de Tauri sobre el núcleo |
-| `ui` | Interfaz en React, dockview, xterm.js y Tailwind |
-| `docs` | Producto, decisiones, spikes y dirección de marca |
+## Hoja de ruta
 
-## Datos
+La fase actual es el **MVP local usable** ([blueprint §14](docs/product/PRODUCT_BLUEPRINT.md)). Ya está validado con un caso real ([piloto en ABIS-UPC](docs/product/PILOTO-ABIS.md)). Falta:
 
-| Qué | Dónde |
-|---|---|
-| Proyectos, scrollback, fondo | `%APPDATA%\dev.rascal.app\` |
-| Intentos | `%APPDATA%\dev.rascal.app\rascal.sqlite` |
-| Worktrees | `%USERPROFILE%\.rascal\worktrees\<proyecto>\<intento>` |
+- [x] Ciclo completo: tarea, intento, aprobación, check, cierre e integración
+- [ ] Dos agentes a la vez en el mismo proyecto
+- [ ] Proponer la petición al agente desde el criterio de la tarea
+- [ ] Segundo agente en uso real o revisión cruzada
+- [ ] Instalador y versiones firmadas
 
-Rascal no integra, no hace push y no borra worktrees: los cambios de un intento quedan en su rama para que los integres con tu flujo de Git.
+El estado al día está en [docs/HANDOFF.md](docs/HANDOFF.md).
 
 ## Documentación
 
-- [Estado y siguiente trabajo](docs/HANDOFF.md)
-- [Blueprint de producto](docs/product/PRODUCT_BLUEPRINT.md) y [visión](docs/product/VISION.md)
+- [Visión](docs/product/VISION.md) y [blueprint de producto](docs/product/PRODUCT_BLUEPRINT.md)
 - [ADR-007: Tauri 2 con núcleo Rust e interfaz React](docs/product/ADR-007.md)
-- Spikes: [1](docs/spikes/SPIKE-01.md) · [2](docs/spikes/SPIKE-02.md) · [3](docs/spikes/SPIKE-03.md) · [4](docs/spikes/SPIKE-04.md) · [5](docs/spikes/SPIKE-05.md)
-- [Mejoras](docs/product/MEJORAS-2026-12.md) y [diseño y visualización](docs/product/DISENO-Y-VISUALIZACION.md)
-- [Dirección de diseño](docs/brand/DESIGN_DIRECTION.md)
+- Especificaciones: [tareas](docs/product/SPEC-001.md) · [intentos](docs/product/SPEC-003.md) · [check y cierre](docs/product/SPEC-004.md)
+- [Dirección de diseño](docs/brand/DESIGN_DIRECTION.md) y [crítica de usabilidad](docs/design/CRITICA-01.md)
+
+## Licencia
+
+Todavía no hay licencia publicada. Hasta que se añada un archivo `LICENSE`, el código se puede leer pero no reutilizar.

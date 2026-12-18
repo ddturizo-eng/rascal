@@ -199,6 +199,18 @@ pub fn check_cancel(agents: State<'_, Agents>, checks: State<'_, Checks>, projec
     Ok(())
 }
 
+/// Integra en la rama actual del checkout principal el commit aprobado del intento que se ve.
+#[tauri::command(async)]
+pub fn attempt_integrate(agents: State<'_, Agents>, project: String) -> Result<Closure, String> {
+    let id = shown(&agents, &project)?;
+    let store = agents.attempts()?;
+    let closure = store.integrate(id)?;
+    if let Ok(a) = store.get(id) {
+        agents.refresh_attempt(&project, a);
+    }
+    Ok(closure)
+}
+
 /// Aprobación humana: cierra el intento con `check_id` como evidencia, si sigue valiendo.
 #[tauri::command(async)]
 pub fn attempt_close(app: AppHandle, agents: State<'_, Agents>, project: String, check_id: i64) -> Result<Closure, String> {

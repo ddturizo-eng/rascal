@@ -22,6 +22,7 @@ Spikes 1–5 de [ADR-007](product/ADR-007.md) hechos, más la capa de intentos.
 | Selector de intentos en el panel (`attempt_select`, `agent_start` con `attempt`) | ✅ | [SPEC-003 §Selector](product/SPEC-003.md) |
 | Visor de diff por archivo (CodeMirror 6 + `@codemirror/merge`, unificado y lado a lado) | ✅ | [SPEC-003 §Visor de diff](product/SPEC-003.md), `ui/src/agent/DiffViewer.tsx` |
 | Check obligatorio y cierre con evidencia (estados `checking`/`closed`, SQLite v2) | ✅ | [SPEC-004 §Implementación](product/SPEC-004.md), `check.rs`, `checks.rs`, `CheckBar.tsx` |
+| Integración: commit de lo aprobado en la rama del intento y merge con un clic en la rama actual, sin tocar nada si hay conflicto o cambios locales (SQLite v4) | ✅ | [SPEC-004 §Integración](product/SPEC-004.md), `git.rs`, `attempt_integrate` |
 | Avisos de escritorio (`tauri-plugin-notification` 2.3.3): aprobación pendiente, turno terminado o fallido, proceso del agente cerrado solo, check terminado. Solo con la ventana en segundo plano; se apagan en el menú de apariencia (`settings.json`) | ✅ | `src-tauri/src/notify.rs` |
 | Abrir en VS Code el proyecto (barra superior) o el worktree del intento (fila del intento). Lanza `Code.exe` sin `cmd.exe` y fuera de los Job Objects; `RASCAL_EDITOR` elige otro editor | ✅ | `crates/rascal-core/src/editor.rs`, `open_in_editor` |
 | Spike 7: RAM en reposo en release, 185 MB privados sin shells frente a 207 MB de Electron con la misma UI; el perfil de `pwsh` ya no retrasa el arranque | ✅ | [SPIKE-07](spikes/SPIKE-07.md), `scripts/bench/` |
@@ -29,7 +30,7 @@ Spikes 1–5 de [ADR-007](product/ADR-007.md) hechos, más la capa de intentos.
 | Tareas con clave estable y criterio, estado derivado de sus intentos, un solo cierre por tarea, roadmap `docs/rascal-tasks.md` con escritura segura y conflictos (SQLite v3), panel Tareas | ✅ | [SPEC-001 §Implementación](product/SPEC-001.md), `task.rs`, `tasks.rs`, `TasksPanel.tsx` |
 | Investigación de mejoras y propuesta de diseño/visualización | 📄 propuesta | [MEJORAS-2026-12](product/MEJORAS-2026-12.md), [DISENO-Y-VISUALIZACION](product/DISENO-Y-VISUALIZACION.md) |
 
-Verificación al cerrar: `cargo test -p rascal-core` → 74 tests OK; clippy del núcleo sin avisos; `cargo check -p rascal-app` sin avisos nuevos; `pnpm typecheck` limpio; `pnpm e2e` pasa (tarea, roadmap y conflicto, avisos, VS Code con editor simulado y registro de proyectos); selector, visor de diff, check y Claude en el panel probados en la app con `ui-lab` (SPEC-003, SPEC-004, MEJORAS §1).
+Verificación al cerrar: `cargo test -p rascal-core` → 77 tests OK; clippy del núcleo sin avisos; `cargo check -p rascal-app` sin avisos nuevos; `pnpm typecheck` limpio; `pnpm e2e` pasa (tarea, roadmap y conflicto, avisos, VS Code con editor simulado y registro de proyectos); selector, visor de diff, check y Claude en el panel probados en la app con `ui-lab` (SPEC-003, SPEC-004, MEJORAS §1).
 
 El test `pty::tests::powershell_tab_accepts_prediction_or_completes` dependía del tiempo: con la máquina cargada, la predicción no llegaba a pintarse antes de Tab. Ahora espera a verla.
 
@@ -52,7 +53,7 @@ Pendientes de Codex: comprobar el modelo al abrir la sesión (el modelo efectivo
 Primero se cierra la **Fase 1 · MVP local usable** de [PRODUCT_BLUEPRINT §14](product/PRODUCT_BLUEPRINT.md). Lo de diseño (spike 6, `DESIGN.md`, OTel) es de las fases 2 y 3 y va después.
 
 1. Segundo agente en uso real o revisión cruzada (Codex está en pausa; decidir con el usuario).
-2. Caso de aceptación integral: hecho en un clon de ABIS-UPC en lugar de Averyn ([PILOTO-ABIS](product/PILOTO-ABIS.md)). Ciclo completo con Claude real, servicios y check. Faltan dos piezas para darlo por cumplido: **integrar lo aprobado** (hoy «Aprobar y cerrar» no hace commit ni merge) y **dos agentes a la vez** (hoy una sesión por proyecto). Además: proponer la petición desde la tarea. (El Markdown del agente ya se muestra con formato.)
+2. Caso de aceptación integral: hecho en un clon de ABIS-UPC en lugar de Averyn ([PILOTO-ABIS](product/PILOTO-ABIS.md)). Ciclo completo con Claude real, servicios y check. Lo aprobado ya se integra (commit al aprobar y merge con un clic, SPEC-004 §Integración) y el Markdown del agente se muestra con formato. Falta **dos agentes a la vez** (hoy una sesión por proyecto) y proponer la petición desde la tarea.
 3. Pasada de diseño y usabilidad (ver abajo), pedida por el usuario el 2026-12-18.
 4. Después, según [DISENO-Y-VISUALIZACION §Orden propuesto](product/DISENO-Y-VISUALIZACION.md): spike 6 ampliado, `DESIGN.md` de Rascal, trazas OTel.
 

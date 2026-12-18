@@ -204,6 +204,12 @@ const SCHEMA: &[&str] = &[
         error TEXT,
         updated_at INTEGER NOT NULL
     );",
+    // v4: integración (decisión 3 de VISION). Al aprobar, el intento queda en un commit de su
+    // rama; integrarlo es un paso aparte que el usuario lanza con un clic.
+    "ALTER TABLE closures ADD COLUMN commit_sha TEXT;
+    ALTER TABLE closures ADD COLUMN merged_into TEXT;
+    ALTER TABLE closures ADD COLUMN merge_sha TEXT;
+    ALTER TABLE closures ADD COLUMN merged_at INTEGER;",
 ];
 
 pub struct Attempts {

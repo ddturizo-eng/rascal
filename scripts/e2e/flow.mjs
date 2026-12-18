@@ -134,6 +134,11 @@ async function main() {
     `const fs = require("fs");\nconst ok = fs.existsSync("saludo.txt") && fs.readFileSync("saludo.txt", "utf8") === ${JSON.stringify(CONTENT)};\nconsole.log(ok ? "saludo.txt correcto" : "falta saludo.txt");\nprocess.exit(ok ? 0 : 1);\n`,
   );
   git(repo, "init", "-q", "-b", "main");
+  // Identidad propia del repo de prueba: aprobar hace un commit y no debe depender de la global.
+  git(repo, "config", "user.name", "e2e");
+  git(repo, "config", "user.email", "e2e@localhost");
+  git(repo, "config", "commit.gpgsign", "false");
+  git(repo, "config", "core.autocrlf", "false");
   git(repo, "add", ".");
   git(repo, "-c", "user.name=e2e", "-c", "user.email=e2e@localhost", "commit", "-q", "-m", "base");
   writeFileSync(
@@ -339,6 +344,28 @@ async function main() {
     await step("aprobar y cerrar", async () => {
       await page.eval("window.confirm = () => true, __e2e.click('Aprobar y cerrar'), true");
       await until("intento cerrado", "__e2e.badge() === 'cerrado' && !!document.querySelector('.ag-check-closed')");
+      // Lo aprobado queda en un commit de la rama del intento, con solo lo revisado.
+      const branch = `rascal/${TASK}-1`;
+      const files = git(repo, "show", "--name-only", "--format=", branch).trim();
+      if (files !== "saludo.txt") throw new Error(`commit de ${branch} con ${JSON.stringify(files)}`);
+      const subject = git(repo, "log", "-1", "--format=%s", branch).trim();
+      if (subject !== `${TASK}: Crear saludo`) throw new Error("mensaje del commit: " + subject);
+      if (existsSync(join(repo, "saludo.txt"))) throw new Error("aprobar no debe tocar el checkout principal");
+      await until("botón de integrar", "!!__e2e.btn('Integrar en main')");
+    });
+
+    await step("integrar en main con un clic", async () => {
+      // Un cambio local sin relación en el checkout principal se respeta.
+      writeFileSync(join(repo, "local.txt"), "mío\n");
+      await page.eval("window.confirm = () => true, __e2e.click('Integrar en main'), true");
+      await until("integrado", "(document.querySelector('.ag-integrate-done')?.textContent ?? '').replace(/\s+/g, ' ').includes('Integrado en main')");
+      if (readFileSync(join(repo, "saludo.txt"), "utf8") !== CONTENT) throw new Error("saludo.txt no llegó a main");
+      if (readFileSync(join(repo, "local.txt"), "utf8") !== "mío\n") throw new Error("se tocó un archivo local");
+      const parents = git(repo, "log", "-1", "--format=%P", "main").trim().split(" ");
+      if (parents.length !== 2) throw new Error("se esperaba un commit de merge en main");
+      if (git(repo, "status", "--porcelain", "--", "saludo.txt").trim()) throw new Error("saludo.txt quedó sin commit en main");
+      const again = await page.eval("window.__TAURI_INTERNALS__.invoke('attempt_integrate', { project: 'e2e' }).then(() => 'otra vez', (e) => String(e))");
+      if (!again.includes("ya está integrado")) throw new Error("se integró dos veces: " + again);
     });
 
     await step("estado cerrado persistido y sin reanudar", async () => {

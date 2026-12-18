@@ -229,6 +229,11 @@ html:not([data-bg="mica"]) .titlebar .status { display: none; }
 .ag-check-badge.bad { color: #ff8f87; }
 .ag-check-note { font: var(--s-type-meta); color: var(--s-text-tertiary); }
 .ag-check-note.bad { color: #ff8f87; }
+.ag-integrate { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.ag-integrate code { font: var(--s-type-code); padding: 0 4px; border-radius: 5px; background: var(--s-fill-hover); }
+.ag-integrate .spacer { flex: 1; }
+.ag-integrate .tb-btn { flex: none; white-space: nowrap; }
+.ag-integrate-done { display: inline-flex; align-items: center; gap: 5px; font: var(--s-type-meta); color: #7ed69a; }
 .ag-check-closed { display: inline-flex; align-items: center; gap: 4px; font: var(--s-type-meta); color: #7ed69a; }
 .ag-check .tb-btn.on { background: var(--s-fill-hover); color: var(--s-text-primary); }
 .ag-check-output { margin: 0; max-height: 220px; overflow: auto; padding: 6px 8px; border-radius: 6px; background: rgba(0, 0, 0, 0.25); font: var(--s-type-code); color: var(--s-text-secondary); white-space: pre-wrap; word-break: break-word; user-select: text; }

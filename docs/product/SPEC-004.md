@@ -77,7 +77,20 @@ Si la detención no se confirma, el intento queda `blocked` y el resultado no pu
 - Su huella final es la actual.
 - No hay sesión ni check en curso.
 
-**Aprobar y cerrar** vuelve a comprobarlo todo y escribe, en una transacción, `closed` en el intento y una fila en `closures`: check, huella, diff completo, lista de archivos con su SHA-256 y fecha. Una segunda aprobación falla porque el intento ya está cerrado. Rascal no integra ni hace push.
+**Aprobar y cerrar** vuelve a comprobarlo todo y escribe, en una transacción, `closed` en el intento y una fila en `closures`: check, huella, diff completo, lista de archivos con su SHA-256 y fecha. Una segunda aprobación falla porque el intento ya está cerrado. Rascal nunca hace push.
+
+### Integración (esquema v4)
+
+Al aprobar, antes de escribir el cierre, Rascal hace un commit en la rama del intento con `git add -A` y comprueba que el commit tiene exactamente las rutas y los SHA-256 de la revisión y que el worktree queda limpio. Si no coincide, o si la base de datos falla después, deshace el commit (`reset --mixed`) y el cierre no se escribe. El mensaje es `<CLAVE>: <título de la tarea>` con los trailers `Rascal-Attempt` y `Rascal-Check`. Se usan la identidad y la firma que el usuario tenga en Git; los hooks no se ejecutan. Un intento aprobado sin cambios no tiene commit.
+
+**Integrar en `<rama>`** lleva ese commit a la rama actual del checkout principal:
+
+1. Exige que el intento esté cerrado con commit, sin integrar, y que la rama del intento siga en el commit aprobado.
+2. Calcula el merge en memoria con `git merge-tree --write-tree`. Si hay conflicto, lo informa con las rutas y no toca el checkout ni el índice.
+3. Crea el commit de merge con `commit-tree` (dos padres) y lo aplica con `merge --ff-only`. Git se niega, sin cambiar nada, si pisaría un archivo con cambios locales. Los cambios locales que no toca se conservan.
+4. Guarda en `closures` la rama, el commit de merge y la fecha. Una segunda integración se rechaza.
+
+No hay push ni borrado de worktrees o ramas. Probado en `git.rs` y `check.rs` (conflicto, cambio local, rama movida, doble integración) y en el e2e.
 
 **Verificado.** Hay 6 tests en `check::tests`:
 

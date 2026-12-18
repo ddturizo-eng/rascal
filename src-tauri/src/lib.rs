@@ -469,6 +469,7 @@ pub fn run() {
             checks::check_run,
             checks::check_cancel,
             checks::attempt_close,
+            checks::attempt_integrate,
             notify::notifications_get,
             notify::notifications_set,
             tasks::tasks_list,
