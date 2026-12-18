@@ -24,6 +24,7 @@ Spikes 1–5 de [ADR-007](product/ADR-007.md) hechos, más la capa de intentos.
 | Check obligatorio y cierre con evidencia (estados `checking`/`closed`, SQLite v2) | ✅ | [SPEC-004 §Implementación](product/SPEC-004.md), `check.rs`, `checks.rs`, `CheckBar.tsx` |
 | Avisos de escritorio (`tauri-plugin-notification` 2.3.3): aprobación pendiente, turno terminado o fallido, proceso del agente cerrado solo, check terminado. Solo con la ventana en segundo plano; se apagan en el menú de apariencia (`settings.json`) | ✅ | `src-tauri/src/notify.rs` |
 | Abrir en VS Code el proyecto (barra superior) o el worktree del intento (fila del intento). Lanza `Code.exe` sin `cmd.exe` y fuera de los Job Objects; `RASCAL_EDITOR` elige otro editor | ✅ | `crates/rascal-core/src/editor.rs`, `open_in_editor` |
+| Spike 7: RAM en reposo en release, 185 MB privados sin shells frente a 207 MB de Electron con la misma UI; el perfil de `pwsh` ya no retrasa el arranque | ✅ | [SPIKE-07](spikes/SPIKE-07.md), `scripts/bench/` |
 | Registro de proyectos desde la app (raíz Git validada, sin duplicados por rutas equivalentes, ni worktrees), selector en la barra con la rama actual | ✅ | [SPEC-001 §Implementación](product/SPEC-001.md), `project.rs`, `ProjectSwitcher.tsx` |
 | Tareas con clave estable y criterio, estado derivado de sus intentos, un solo cierre por tarea, roadmap `docs/rascal-tasks.md` con escritura segura y conflictos (SQLite v3), panel Tareas | ✅ | [SPEC-001 §Implementación](product/SPEC-001.md), `task.rs`, `tasks.rs`, `TasksPanel.tsx` |
 | Investigación de mejoras y propuesta de diseño/visualización | 📄 propuesta | [MEJORAS-2026-12](product/MEJORAS-2026-12.md), [DISENO-Y-VISUALIZACION](product/DISENO-Y-VISUALIZACION.md) |
@@ -52,9 +53,8 @@ Primero se cierra la **Fase 1 · MVP local usable** de [PRODUCT_BLUEPRINT §14](
 
 1. Segundo agente en uso real o revisión cruzada (Codex está en pausa; decidir con el usuario).
 2. Caso de aceptación integral en Averyn: frontend y API como servicios, ciclo de tarea con dos agentes y QA.
-3. Spike 7: RAM en reposo frente a Electron en build release.
-4. Pasada de diseño y usabilidad (ver abajo), pedida por el usuario el 2026-12-18.
-5. Después, según [DISENO-Y-VISUALIZACION §Orden propuesto](product/DISENO-Y-VISUALIZACION.md): spike 6 ampliado, `DESIGN.md` de Rascal, trazas OTel.
+3. Pasada de diseño y usabilidad (ver abajo), pedida por el usuario el 2026-12-18.
+4. Después, según [DISENO-Y-VISUALIZACION §Orden propuesto](product/DISENO-Y-VISUALIZACION.md): spike 6 ampliado, `DESIGN.md` de Rascal, trazas OTel.
 
 ## Pendientes de diseño y usabilidad
 
@@ -71,6 +71,8 @@ El usuario quiere, al terminar la fase 1, mejorar lo que hoy cuesta entender o u
 - `projects.json` sigue siendo el único sitio para servicios y shell del proyecto (el check y Claude ya tienen editor).
 
 ## Cómo probar en la app sin tocar repos reales
+
+**RAM:** `pnpm tauri build --no-bundle` y `node scripts/bench/ram.mjs <etiqueta> target/release/rascal-app.exe` con `RASCAL_DATA_DIR`, `RASCAL_WORKTREES` y `WEBVIEW2_USER_DATA_FOLDER` en una carpeta temporal (ver SPIKE-07).
 
 **Editor:** `RASCAL_EDITOR=<ejecutable>` sustituye a VS Code; `pnpm e2e` usa `scripts/e2e/fake-editor.cmd`, que anota las carpetas en `E2E_EDITOR_LOG`.
 

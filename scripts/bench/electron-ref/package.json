@@ -1,0 +1,5 @@
+{
+  "name": "rascal-electron-ref",
+  "private": true,
+  "main": "main.js"
+}
