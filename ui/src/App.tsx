@@ -17,7 +17,8 @@ import { AppearanceMenu } from "./appearance";
 import { ServicesPanel } from "./services/ServicesPanel";
 import { AgentPanel } from "./agent/AgentPanel";
 import { TasksPanel } from "./tasks/TasksPanel";
-import { openPanel, setOpenPanel } from "./panels";
+import { setNewTerminal, setOpenPanel } from "./panels";
+import { NavPanel } from "./NavPanel";
 
 type Activity = "build" | "review" | "design";
 const ACTIVITIES: { id: Activity; label: string }[] = [
@@ -46,38 +47,54 @@ function Placeholder({ title, hint }: { title: string; hint: string }) {
   );
 }
 
-function NavPanel() {
-  return (
-    <div className="pane">
-      <div className="row">Inbox<span className="n">0</span></div>
-      <div className="row link" onClick={() => openPanel("tasks")}>Tareas</div>
-      <div className="row link" onClick={() => openPanel("session")}>Agentes</div>
-      <div className="row link" onClick={() => openPanel("services")}>Servicios</div>
-      <div className="row">Archivos</div>
-      <div className="row">Referencias</div>
-      <div className="label">Spikes</div>
-      <div className="row">1 · Shell, paneles y terminal</div>
-      <div className="row">2 · Terminal por proyecto</div>
-      <div className="row">3 · Servicios con Job Objects</div>
-      <div className="row">4 · Codex App Server</div>
-    </div>
-  );
-}
-
 const components: Record<string, React.FunctionComponent<IDockviewPanelProps>> = {
   nav: NavPanel,
   terminal: TerminalPanel,
   services: ServicesPanel,
   session: AgentPanel,
   tasks: TasksPanel,
-  detail: () => <Placeholder title="Detalle de tarea" hint="Propiedades, checks y criterios." />,
-  diff: () => <Placeholder title="Diff" hint="Revisión de cambios del worktree." />,
-  checks: () => <Placeholder title="Checks" hint="Resultados de QA ligados al commit." />,
-  refs: () => <Placeholder title="Referencias" hint="Behance, Dribbble, Pinterest, Mobbin." />,
-  preview: () => <Placeholder title="Preview" hint="Panel embebido de la app en desarrollo." />,
+  // Marcadores de layouts guardados antes de que existieran Tareas y el diff en Sesión: se
+  // dibujan como su sustituto y `migrateLegacy` los renombra o los quita si sobran.
+  detail: TasksPanel,
+  diff: AgentPanel,
+  checks: TasksPanel,
+  refs: () => <Placeholder title="Referencias" hint="Llega con el spike 6: navegador con tu perfil para guardar referencias de Behance, Dribbble o Mobbin." />,
+  preview: () => <Placeholder title="Vista previa" hint="Llega con el spike 6: la app del proyecto en desarrollo, junto a sus referencias." />,
 };
 
-const PANEL_TITLE: Record<string, string> = { services: "Servicios", session: "Sesión", tasks: "Tareas" };
+const PANEL_TITLE: Record<string, string> = { services: "Servicios", session: "Sesión", tasks: "Tareas", nav: "Proyecto" };
+
+/** Componente antiguo → el que lo sustituye. */
+const LEGACY: Record<string, string> = { detail: "tasks", diff: "session", checks: "tasks" };
+
+/** Anchos mínimos: por debajo, las cabeceras y las filas se recortan hasta no leerse. */
+const MIN_WIDTH: Record<string, number> = { nav: 180, session: 420, tasks: 260 };
+
+const componentOf = (c: string) => LEGACY[c] ?? c;
+
+/** Tras cargar un layout guardado: renombra los marcadores antiguos o los quita si su
+ *  sustituto ya está, y aplica los anchos mínimos. */
+function migrateLegacy(api: DockviewApi) {
+  const present = new Set(api.panels.filter((p) => !(p.api.component in LEGACY)).map((p) => p.api.component));
+  for (const panel of [...api.panels]) {
+    const target = LEGACY[panel.api.component];
+    if (!target) continue;
+    if (present.has(target)) {
+      // El hueco del panel quitado va a Sesión, el panel principal, no al vecino que toque.
+      const freed = panel.group.panels.length === 1 ? panel.group.api.width : 0;
+      api.removePanel(panel);
+      const main = api.panels.find((p) => componentOf(p.api.component) === "session");
+      if (freed && main) main.group.api.setSize({ width: main.group.api.width + freed });
+    } else {
+      present.add(target);
+      panel.api.setTitle(PANEL_TITLE[target]);
+    }
+  }
+  for (const panel of api.panels) {
+    const min = MIN_WIDTH[componentOf(panel.api.component)];
+    if (min) panel.group.api.setConstraints({ minimumWidth: min });
+  }
+}
 
 function buildDefault(api: DockviewApi, activity: Activity) {
   if (activity === "build") {
@@ -89,9 +106,9 @@ function buildDefault(api: DockviewApi, activity: Activity) {
     api.addPanel({ id: "services", component: "services", title: "Servicios", position: { referencePanel: "term-1", direction: "within" } });
     api.getPanel("term-1")?.api.setActive();
   } else if (activity === "review") {
-    api.addPanel({ id: "diff", component: "diff", title: "Diff" });
-    api.addPanel({ id: "nav", component: "nav", title: "Proyecto", position: { referencePanel: "diff", direction: "left" }, initialWidth: 248 });
-    api.addPanel({ id: "checks", component: "checks", title: "Checks", position: { referencePanel: "diff", direction: "right" }, initialWidth: 320 });
+    // Revisar = el intento (cambios, diff y check viven en Sesión) junto a sus tareas.
+    api.addPanel({ id: "session", component: "session", title: "Sesión" });
+    api.addPanel({ id: "tasks", component: "tasks", title: "Tareas", position: { referencePanel: "session", direction: "right" }, initialWidth: 340 });
   } else {
     api.addPanel({ id: "refs", component: "refs", title: "Referencias" });
     api.addPanel({ id: "preview", component: "preview", title: "Preview", position: { referencePanel: "refs", direction: "right" } });
@@ -189,6 +206,7 @@ export function App() {
       api.clear();
     }
     if (!restored) buildDefault(api, a);
+    migrateLegacy(api);
     switching.current = false;
   }, []);
 
@@ -229,10 +247,11 @@ export function App() {
   const onReady = useCallback(
     (event: DockviewReadyEvent) => {
       apiRef.current = event.api;
+      setNewTerminal(newTerminal);
       setOpenPanel((id) => {
         const api = apiRef.current;
         if (!api) return;
-        const existing = api.getPanel(id);
+        const existing = api.panels.find((p) => componentOf(p.api.component) === id);
         if (existing) return existing.api.setActive();
         const sibling = api.panels.find((p) => p.api.component === "terminal");
         api.addPanel({

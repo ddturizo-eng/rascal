@@ -155,7 +155,7 @@ export function stateLabel(s: AgentState | undefined): string {
     case "stopping":
       return "Deteniendo…";
     case "stopped":
-      return s.confirmed ? "Cerrada" : "Cerrada · sin confirmar";
+      return s.confirmed ? "Sin sesión" : "Detención sin confirmar";
     case "failed":
       return "Error";
     case "blocked":

@@ -57,7 +57,16 @@ const TOOL_STATUS: Record<string, string> = {
   unconfirmed: "detención sin confirmar",
 };
 
-function ItemRow({ item }: { item: Item }) {
+/** Ruta relativa al worktree cuando cae dentro: la absoluta no cabe y no dice nada nuevo. */
+function relative(path: string, root: string | undefined) {
+  if (!root) return path;
+  const norm = (p: string) => p.replace(/\\/g, "/").replace(/\/+$/, "");
+  const r = norm(root);
+  const p = norm(path);
+  return p.toLowerCase().startsWith(r.toLowerCase() + "/") ? p.slice(r.length + 1) : path;
+}
+
+function ItemRow({ item, root }: { item: Item; root?: string }) {
   if (item.kind === "user") return <div className="ag-msg from-user">{item.text.trim()}</div>;
   if (item.kind === "agent") return <div className="ag-msg from-agent">{item.text.trim() || "…"}</div>;
   if (item.kind === "notice") return <div className="ag-notice">{item.text}</div>;
@@ -69,7 +78,9 @@ function ItemRow({ item }: { item: Item }) {
     <details className={`ag-tool ${failed ? "bad" : ""}`} open={running}>
       <summary>
         <Icon size={13} />
-        <code>{item.kind === "fileChange" ? item.text.split("\n")[0] || "Cambios de archivos" : item.command}</code>
+        <code title={item.kind === "fileChange" ? item.text : undefined}>
+          {item.kind === "fileChange" ? relative(item.text.split("\n")[0], root) || "Cambios de archivos" : item.command}
+        </code>
         <span className="ag-tool-state">
           {running ? "en curso" : item.exitCode != null ? `código ${item.exitCode}` : (TOOL_STATUS[item.status] ?? item.status)}
         </span>
@@ -121,8 +132,9 @@ function ApprovalCard({ approval, agent, onDecide }: { approval: Approval; agent
 export const ATTEMPT_STATE: Record<Attempt["state"], string> = {
   creating: "creando",
   ready: "listo",
-  active: "en uso",
-  stopped: "libre",
+  active: "sesión abierta",
+  // Sin sesión y sin cerrar: lo mismo que la tarea llama «En revisión».
+  stopped: "en revisión",
   blocked: "bloqueado",
   failed: "error",
   checking: "check en curso",
@@ -628,7 +640,7 @@ export function AgentPanel() {
           </div>
         )}
         {items.map((i) => (
-          <ItemRow key={i.id} item={i} />
+          <ItemRow key={i.id} item={i} root={attempt?.worktree} />
         ))}
         {approvals.map((a) => (
           <ApprovalCard key={a.requestId} approval={a} agent={attempt?.agent} onDecide={(d) => project && void decide(project, a.requestId, d)} />

@@ -395,17 +395,24 @@ fn open_session(app: &AppHandle, agents: &Agents, project: &str, mode: Mode, att
         if matches!(s.view.state, AgentState::Starting | AgentState::Stopping) || s.server.is_some() {
             return Err("la sesión ya está activa".into());
         }
-        s.view.attempt.as_ref().map(|a| a.id)
+        (s.view.attempt.as_ref().map(|a| a.id), s.view.state.clone())
     };
+    let (shown, before) = shown;
     let store = agents.attempts()?;
     agents.update(&project, |s| s.view.state = AgentState::Starting);
     let fail = |error: String| {
         agents.update(&project, |s| s.view.state = AgentState::Failed { error: error.clone() });
         Err(error)
     };
+    // Rechazos antes de tocar nada: la sesión vuelve a como estaba y el motivo llega como
+    // error de la acción, no como estado «Error» que se queda en la cabecera.
+    let refuse = |error: String| {
+        agents.update(&project, |s| s.view.state = before.clone());
+        Err(error)
+    };
     // Un roadmap exportado en conflicto pide una decisión antes de lanzar agentes (SPEC-001).
     match store.export_blocker(&project) {
-        Ok(Some(reason)) | Err(reason) => return fail(reason),
+        Ok(Some(reason)) | Err(reason) => return refuse(reason),
         Ok(None) => {}
     }
 
@@ -413,13 +420,13 @@ fn open_session(app: &AppHandle, agents: &Agents, project: &str, mode: Mode, att
     let usable = |a: &Attempt| !matches!(a.state, AttemptState::Failed | AttemptState::Creating | AttemptState::Closed);
     let chosen = match attempt.or(shown) {
         Some(id) if mode != Mode::NewAttempt => match store.get(id) {
-            Ok(a) if a.project != project => return fail(format!("el intento {} no es de este proyecto", a.name)),
+            Ok(a) if a.project != project => return refuse(format!("el intento {} no es de este proyecto", a.name)),
             Ok(a) if usable(&a) => Some(a),
             // No abrir en silencio otro intento que el que se ve.
-            Ok(a) if a.state == AttemptState::Closed => return fail(format!("el intento {} está cerrado: crea uno nuevo", a.name)),
+            Ok(a) if a.state == AttemptState::Closed => return refuse(format!("el intento {} está cerrado: crea uno nuevo", a.name)),
             // Pedido explícito de un intento que no sirve: error. Si solo era el mostrado, el último.
-            Ok(a) if attempt.is_some() => return fail(format!("el intento {} no se puede abrir (estado {:?})", a.name, a.state)),
-            Err(e) if attempt.is_some() => return fail(e),
+            Ok(a) if attempt.is_some() => return refuse(format!("el intento {} no se puede abrir (estado {:?})", a.name, a.state)),
+            Err(e) if attempt.is_some() => return refuse(e),
             _ => None,
         },
         _ => None,
@@ -520,7 +527,8 @@ fn open_session(app: &AppHandle, agents: &Agents, project: &str, mode: Mode, att
         s.push(notice(&match opened.resumed {
             Some(true) => format!("{label} reanudó la conversación del intento {}: conserva el contexto.", attempt.name),
             Some(false) => format!("No se pudo reanudar la conversación: {label} empieza sin el contexto anterior."),
-            None => format!("Sesión de {label} abierta en el intento {} ({}).", attempt.name, attempt.worktree.display()),
+            // La ruta del worktree está en la fila del intento (al pasar el ratón y en VS Code).
+            None => format!("Sesión de {label} abierta en el intento {}.", attempt.name),
         }));
         if kind == AgentKind::Claude {
             s.push(notice(&format!("Claude Code con {}.", claude.describe())));

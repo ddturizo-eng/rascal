@@ -183,10 +183,13 @@ async function main() {
         await sleep(250);
       }
     };
+    let shotN = 0;
     const step = async (name, fn) => {
       const s = Date.now();
       await fn();
       log(`ok  ${name} (${Date.now() - s} ms)`);
+      // Con --keep, una captura tras cada paso: sirve para revisar la interfaz en cada estado.
+      if (KEEP) await page.shot(join(tmp, `paso-${String(++shotN).padStart(2, "0")}.png`));
     };
 
     await until("página cargada", "document.readyState === 'complete' && !!document.querySelector('.agent')", 120_000);
@@ -205,6 +208,19 @@ async function main() {
     await step("panel en el proyecto e2e con la cuenta simulada", async () => {
       await until("proyecto y rama en la barra", "document.querySelector('.pj-btn .pj-name')?.textContent === 'E2E' && document.querySelector('.pj-btn .branch')?.textContent === 'main'");
       await until("sin aviso de cuenta", "!document.querySelector('.ag-account')");
+      // Navegación: solo entradas que hacen algo, cada una con su estado; sin el panel Detalle.
+      await until(
+        "navegación útil",
+        "JSON.stringify([...document.querySelectorAll('.nav .nav-label')].map((e) => e.textContent)) === JSON.stringify(['Tareas','Sesión','Servicios','Terminal nueva'])" +
+          " && document.querySelector('.nav .row .n')?.textContent === 'sin abiertas'",
+      );
+      const tabs = await page.eval("[...document.querySelectorAll('.dv-tab')].map((t) => t.textContent.trim())");
+      if (tabs.some((t) => t.startsWith("Detalle"))) throw new Error("sigue el panel Detalle: " + JSON.stringify(tabs));
+      // Review: el intento y sus tareas, no marcadores vacíos.
+      await page.eval("__e2e.click('Review'), true");
+      await until("Review con Sesión y Tareas", "(() => { const t = [...document.querySelectorAll('.dv-tab')].map((e) => e.textContent.trim()); return t.includes('Sesión') && t.includes('Tareas') && !t.includes('Diff') && !t.includes('Checks'); })()");
+      await page.eval("__e2e.click('Build'), true");
+      await until("de vuelta en Build", "[...document.querySelectorAll('.dv-tab')].some((e) => e.textContent.trim() === 'Terminal 1')");
     });
 
     const roadmap = join(repo, "docs", "rascal-tasks.md");
@@ -219,7 +235,7 @@ async function main() {
 
     await step("crear una tarea con criterio de aceptación", async () => {
       await page.eval(`(() => {
-        if (!document.querySelector('.tasks')) [...document.querySelectorAll('.row.link')].find((e) => e.textContent === 'Tareas').click();
+        if (!document.querySelector('.tasks')) [...document.querySelectorAll('.row.link')].find((e) => e.querySelector('.nav-label')?.textContent === 'Tareas').click();
         return true;
       })()`);
       await until("panel de tareas", "!!document.querySelector('.tasks .ag-head')");
@@ -249,7 +265,7 @@ async function main() {
 
     await step("control: sin el cambio, el check falla", async () => {
       await page.eval("__e2e.click('Cerrar la sesión'), true");
-      await until("intento libre", "document.querySelector('.ag-attempt-state')?.textContent === 'libre'");
+      await until("intento en revisión", "document.querySelector('.ag-attempt-state')?.textContent === 'en revisión'");
       await page.eval("__e2e.click('Ejecutar check'), true");
       await until("check fallido", "__e2e.badge() === 'falló'");
       const closeDisabled = await page.eval("__e2e.btn('Aprobar y cerrar').disabled");
@@ -295,7 +311,7 @@ async function main() {
 
     await step("cerrar la sesión", async () => {
       await page.eval("__e2e.click('Cerrar la sesión'), true");
-      await until("intento libre", "document.querySelector('.ag-attempt-state')?.textContent === 'libre' && !document.querySelector('.ag-compose textarea:not([disabled])')");
+      await until("intento en revisión", "document.querySelector('.ag-attempt-state')?.textContent === 'en revisión' && !document.querySelector('.ag-compose textarea:not([disabled])')");
     });
 
     await step("revisar el diff", async () => {
@@ -347,6 +363,8 @@ async function main() {
         "window.__TAURI_INTERNALS__.invoke('agent_start', { project: 'e2e', mode: 'newAttempt', attempt: null, agent: 'claude', task: 'E2E-2', base: null }).then(() => 'abrió', (e) => String(e))",
       );
       if (!err.includes("conflicto")) throw new Error("con el roadmap en conflicto se abrió un agente: " + err);
+      // Un rechazo no deja la sesión en «Error»: vuelve a como estaba.
+      await until("sesión sin estado de error", "document.querySelector('.ag-state')?.textContent === 'Sin sesión'");
       await page.eval("__e2e.click('Pausar exportación'), true");
       await until("exportación en pausa", "document.querySelector('.tk-export')?.innerText.includes('en pausa')");
       if (readFileSync(roadmap, "utf8") !== "notas mías\n") throw new Error("pausar tocó el archivo");

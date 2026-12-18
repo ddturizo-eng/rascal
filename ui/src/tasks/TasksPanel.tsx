@@ -49,7 +49,7 @@ const STATE_LABEL: Record<TaskState, string> = {
 
 const EXPORT_LABEL: Record<ExportStatus["state"], string> = {
   ok: "al día",
-  pending: "pendiente",
+  pending: "por escribir",
   conflict: "en conflicto",
   error: "con error",
   paused: "en pausa",

@@ -379,7 +379,7 @@ export function CheckBar({ project, attempt }: { project: string; attempt: Attem
           </button>
         )}
         {(output || running) && (
-          <button className={`tb-btn icon ${showOutput ? "on" : ""}`} title="Salida del check" onClick={() => setShowOutput((s) => !s)}>
+          <button className={`tb-btn icon ${showOutput ? "on" : ""}`} title="Salida del check" aria-label="Salida del check" aria-pressed={showOutput} onClick={() => setShowOutput((s) => !s)}>
             <ScrollText size={12} />
           </button>
         )}

@@ -58,17 +58,14 @@ Primero se cierra la **Fase 1 · MVP local usable** de [PRODUCT_BLUEPRINT §14](
 
 ## Pendientes de diseño y usabilidad
 
-El usuario quiere, al terminar la fase 1, mejorar lo que hoy cuesta entender o usar. Observado en las capturas de `pnpm e2e --keep`:
+Primera pasada hecha (ver `docs/design/CRITICA-01.md`): navegación útil, sin panel Detalle (migración de layouts guardados), Review = Sesión + Tareas, botones que no se cortan, rechazos sin estado «Error», vocabulario de estados alineado y rutas relativas. Queda:
 
-- La navegación izquierda tiene entradas sin función (Inbox, Archivos, Referencias) y la lista "Spikes" se monta sobre su etiqueta y parte el texto en varias líneas.
-- El panel "Detalle" del layout Build guardado es un marcador vacío. El layout por defecto ya usa Tareas en su lugar, pero los layouts guardados lo conservan.
-- El panel de sesión mezcla en la cabecera el agente, el estado, el uso y las acciones. El selector de intento y la rama se recortan (`E2E-1…`, `rasc…`).
-- Cuando un error bloquea el agente (p. ej. el roadmap en conflicto), el panel queda en "Error" hasta abrir otra sesión. El mensaje explica qué hacer, pero no enlaza al panel Tareas.
-- Los estados de intento (`libre`, `en uso`…) y los de tarea usan vocabularios distintos para cosas parecidas.
-- La fila del intento se recorta en paneles estrechos (nombre del intento y rama quedan en `E2E…`, `ras…`).
-- La cabecera de la columna izquierda del layout Build muestra la pestaña "Proyecto" recortada con un desplegable de pestañas.
-- El interruptor de avisos vive en el menú de apariencia porque no hay otro menú de preferencias; debería ir a uno de ajustes.
-- `projects.json` sigue siendo el único sitio para servicios y shell del proyecto (el check y Claude ya tienen editor).
+- «Nuevo intento» con icono y peso distintos en Sesión y en Tareas.
+- Un menú de ajustes propio (hoy los avisos van en «Apariencia y avisos»).
+- Editor de servicios y shell del proyecto (hoy solo en `projects.json`).
+- Layouts ya migrados sin el reparto nuevo: Sesión estrecha hasta «Restablecer layout».
+- Design sigue con marcadores hasta el spike 6.
+- Contraste del gris terciario sobre fondos con imagen.
 
 ## Cómo probar en la app sin tocar repos reales
 
@@ -78,7 +75,7 @@ El usuario quiere, al terminar la fase 1, mejorar lo que hoy cuesta entender o u
 
 **Avisos:** `RASCAL_NOTIFY_LOG=<archivo>` anota cada aviso (mostrado o no) en JSON por línea. `pnpm e2e` arranca con los avisos apagados en su `settings.json`, así que no salen en tu escritorio, y comprueba el registro. Con `pnpm tauri dev`, Windows atribuye el aviso a PowerShell; con la app instalada, a Rascal.
 
-**Automático:** `pnpm e2e` recorre tarea, intento, aprobación, diff, check, cierre y roadmap con un Claude simulado y datos en una carpeta temporal (SPEC-004). Necesita libres los puertos 1420 y 9334. Las variables `RASCAL_DATA_DIR`, `RASCAL_WORKTREES` y `RASCAL_CLAUDE` sirven también para probar a mano sin tocar `%APPDATA%`.
+**Automático:** `pnpm e2e` (con `--keep`, una captura por paso en la carpeta temporal) recorre tarea, intento, aprobación, diff, check, cierre y roadmap con un Claude simulado y datos en una carpeta temporal (SPEC-004). Necesita libres los puertos 1420 y 9334. Las variables `RASCAL_DATA_DIR`, `RASCAL_WORKTREES` y `RASCAL_CLAUDE` sirven también para probar a mano sin tocar `%APPDATA%`.
 
 **A mano.** Lo que se hizo para la capa de intentos (ver SPEC-003):
 

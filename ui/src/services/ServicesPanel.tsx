@@ -55,7 +55,7 @@ export function ServicesPanel() {
     <div className="services">
       <div className="svc-list">
         {withServices.length === 0 && (
-          <div className="svc-empty">Sin servicios. Agrégalos en projects.json (campo services).</div>
+          <div className="svc-empty">Este proyecto no tiene servicios. Se declaran en projects.json, en el campo «services» del proyecto (nombre, comando y carpeta).</div>
         )}
         {withServices.map((p) => (
           <div key={p.id}>

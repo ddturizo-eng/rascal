@@ -145,11 +145,11 @@ export function AppearanceMenu() {
 
   return (
     <div className="menu-wrap" ref={ref}>
-      <button className="tb-btn icon" title="Fondo y paneles" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
+      <button className="tb-btn icon" title="Apariencia y avisos" aria-label="Apariencia y avisos" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
         <ImageIcon size={14} />
       </button>
       {open && (
-        <div className="menu settings" role="dialog" aria-label="Fondo y paneles">
+        <div className="menu settings" role="dialog" aria-label="Apariencia y avisos">
           <div className="field-label">Fondo</div>
           <div className="seg" role="group" aria-label="Fondo">
             {OPTIONS.map((o) => (

@@ -192,7 +192,9 @@ html:not([data-bg="mica"]) .titlebar .status { display: none; }
 
 /* ---------- Sesión de agente ---------- */
 .agent { height: 100%; display: flex; flex-direction: column; min-height: 0; }
-.ag-head { flex: none; display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-bottom: 1px solid var(--s-border-subtle); }
+.ag-head { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 6px 8px; border-bottom: 1px solid var(--s-border-subtle); }
+/* Los botones nunca se parten en dos líneas: si no caben, bajan enteros a otra fila. */
+.ag-head .tb-btn, .ag-head > span:not(.spacer) { flex: none; white-space: nowrap; }
 .ag-head select { height: 26px; padding: 0 6px; border: 0; border-radius: 8px; background: var(--s-fill-hover); color: var(--s-text-primary); font: var(--s-type-body-strong); }
 .ag-head select:focus-visible { outline: none; box-shadow: var(--s-focus-ring); }
 .ag-head .spacer { flex: 1; }
@@ -206,7 +208,7 @@ html:not([data-bg="mica"]) .titlebar .status { display: none; }
 .tb-btn.primary { background: var(--s-accent); color: var(--s-text-on-accent); }
 .tb-btn.primary:hover { background: var(--s-accent); color: var(--s-text-on-accent); filter: brightness(1.08); }
 .ag-attempt { flex: none; display: flex; flex-direction: column; gap: 4px; padding: 5px 10px; border-bottom: 1px solid var(--s-border-subtle); }
-.ag-attempt-row { display: flex; align-items: center; gap: 8px; min-width: 0; color: var(--s-text-secondary); font: var(--s-type-meta); }
+.ag-attempt-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; color: var(--s-text-secondary); font: var(--s-type-meta); }
 .ag-attempt-row b { font: var(--s-type-body-strong); color: var(--s-text-primary); }
 .ag-attempt-pick { height: 22px; max-width: 40%; min-width: 0; padding: 0 4px; border: 0; border-radius: 6px; background: var(--s-fill-hover); color: var(--s-text-primary); font: var(--s-type-body-strong); text-overflow: ellipsis; }
 .ag-attempt-pick:focus-visible { outline: none; box-shadow: var(--s-focus-ring); }
@@ -350,4 +352,4 @@ html:not([data-bg="mica"]) .titlebar .status { display: none; }
 .pj-add-hint { font: var(--s-type-meta); color: var(--s-text-tertiary); }
 .menu .pj-add .tb-btn { flex-direction: row; align-items: center; }
 .menu-wrap.pj { display: flex; align-items: center; gap: 2px; }
-.ag-attempt-row .tb-btn { flex: none; white-space: nowrap; }
+.ag-attempt-row .tb-btn, .ag-attempt-row > span:not(.spacer) { flex: none; white-space: nowrap; }
