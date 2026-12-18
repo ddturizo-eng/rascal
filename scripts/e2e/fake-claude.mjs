@@ -73,7 +73,7 @@ rl.on("line", (line) => {
       const input = r.updatedInput ?? {};
       writeFileSync(input.file_path ?? FILE, input.content ?? CONTENT);
       send({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: tu, content: "File created", is_error: false }] } });
-      send({ type: "assistant", message: { id: `msg${turn}b`, content: [{ type: "text", text: "Listo: creé saludo.txt." }] } });
+      send({ type: "assistant", message: { id: `msg${turn}b`, content: [{ type: "text", text: "Listo: creé saludo.txt.\n\n**Qué cambió:**\n- `saludo.txt` con un saludo\n- sin tocar nada más" }] } });
       result("Listo: creé saludo.txt.");
     } else {
       send({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: tu, content: r.message ?? "denegado", is_error: true }] } });

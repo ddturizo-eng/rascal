@@ -1,4 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { AgentMarkdown } from "./Markdown";
 import { invoke } from "@tauri-apps/api/core";
 import { Code, FileDiff, FilePen, GitBranch, Play, Plus, Power, SendHorizontal, ShieldAlert, SlidersHorizontal, Sparkles, Square, TerminalSquare, Wrench } from "lucide-react";
 import { CLAUDE_DEFAULTS, setClaudeOptions, useCurrentProject, useProjectList, type ClaudeOptions } from "../projects";
@@ -68,7 +69,8 @@ function relative(path: string, root: string | undefined) {
 
 function ItemRow({ item, root }: { item: Item; root?: string }) {
   if (item.kind === "user") return <div className="ag-msg from-user">{item.text.trim()}</div>;
-  if (item.kind === "agent") return <div className="ag-msg from-agent">{item.text.trim() || "…"}</div>;
+  if (item.kind === "agent")
+    return <div className="ag-msg from-agent md">{item.text.trim() ? <AgentMarkdown text={item.text.trim()} /> : "…"}</div>;
   if (item.kind === "notice") return <div className="ag-notice">{item.text}</div>;
   const running = item.status === "inProgress";
   const failed =

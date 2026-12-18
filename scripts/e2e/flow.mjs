@@ -289,6 +289,11 @@ async function main() {
       if (!title.includes("Claude pide cambiar un archivo")) throw new Error("título inesperado: " + title);
       await page.eval("__e2e.click('Permitir una vez', document.querySelector('.ag-approval')), true");
       await until("turno terminado", "__e2e.state() === 'Lista' && __e2e.rows().some((r) => r.includes('Listo: creé saludo.txt.'))");
+      // La respuesta del agente se lee como Markdown: negrita, lista y código, sin marcas sueltas.
+      await until(
+        "respuesta en Markdown",
+        "(() => { const m = [...document.querySelectorAll('.from-agent')].pop(); return !!m && m.querySelector('strong')?.textContent === 'Qué cambió:' && m.querySelectorAll('li').length === 2 && m.querySelector('li code')?.textContent === 'saludo.txt' && !m.innerText.includes('**'); })()",
+      );
       await until("uso visible", "[...document.querySelectorAll('.ag-head .ag-usage')].map((e) => e.innerText).join(' ').includes('5 h 10 %')");
     });
 
