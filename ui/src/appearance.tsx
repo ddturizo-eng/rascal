@@ -96,32 +96,6 @@ const OPTIONS: { id: Background; label: string }[] = [
   { id: "mica", label: "Mica" },
 ];
 
-/** Avisos de escritorio: Rust los manda; aquí solo se activan o apagan. */
-function NotificationsToggle({ onError }: { onError: (e: string) => void }) {
-  const [on, setOn] = useState<boolean | null>(null);
-  useEffect(() => {
-    if (isTauri()) void invoke<boolean>("notifications_get").then(setOn, (e) => onError(String(e)));
-  }, [onError]);
-  if (on === null) return null;
-  return (
-    <label className="check" title="Aprobaciones pendientes, turnos terminados o fallidos, y checks terminados. Solo cuando Rascal no está en primer plano.">
-      <input
-        type="checkbox"
-        checked={on}
-        onChange={(e) => {
-          const next = e.target.checked;
-          setOn(next);
-          invoke("notifications_set", { enabled: next }).catch((err) => {
-            setOn(!next);
-            onError(String(err));
-          });
-        }}
-      />
-      Avisos de escritorio cuando Rascal está en segundo plano
-    </label>
-  );
-}
-
 export function AppearanceMenu() {
   const { appearance, image, update, pickImage, clearImage } = useAppearance();
   const [open, setOpen] = useState(false);
@@ -145,11 +119,11 @@ export function AppearanceMenu() {
 
   return (
     <div className="menu-wrap" ref={ref}>
-      <button className="tb-btn icon" title="Apariencia y avisos" aria-label="Apariencia y avisos" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
+      <button className="tb-btn icon" title="Fondo y paneles" aria-label="Fondo y paneles" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
         <ImageIcon size={14} />
       </button>
       {open && (
-        <div className="menu settings" role="dialog" aria-label="Apariencia y avisos">
+        <div className="menu settings" role="dialog" aria-label="Fondo y paneles">
           <div className="field-label">Fondo</div>
           <div className="seg" role="group" aria-label="Fondo">
             {OPTIONS.map((o) => (
@@ -185,7 +159,6 @@ export function AppearanceMenu() {
             <input type="checkbox" checked={appearance.blur} onChange={(e) => update({ blur: e.target.checked })} />
             Desenfoque detrás de los paneles
           </label>
-          <NotificationsToggle onError={setError} />
           {error && <div className="error">{error}</div>}
           <input
             ref={file}

@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Play, Square } from "lucide-react";
 import { useProjectList } from "../projects";
+import { openPanel } from "../panels";
 import { isActive, serviceKey, statusLabel, useServices, type Status } from "./store";
 
 function dotClass(s: Status | undefined) {
@@ -55,7 +56,12 @@ export function ServicesPanel() {
     <div className="services">
       <div className="svc-list">
         {withServices.length === 0 && (
-          <div className="svc-empty">Este proyecto no tiene servicios. Se declaran en projects.json, en el campo «services» del proyecto (nombre, comando y carpeta).</div>
+          <div className="svc-empty">
+            Sin servicios: procesos largos del proyecto (servidor de desarrollo, API) que Rascal arranca, vigila y detiene.
+            <button className="tb-btn" onClick={() => openPanel("settings")}>
+              Configurar en Ajustes
+            </button>
+          </div>
         )}
         {withServices.map((p) => (
           <div key={p.id}>

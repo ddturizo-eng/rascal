@@ -20,14 +20,70 @@ pub struct ServiceConfig {
     #[serde(default)]
     pub args: Vec<String>,
     /// Relativa a la raíz del proyecto o absoluta.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub env: BTreeMap<String, String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_secs: Option<u64>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub port: Option<u16>,
+}
+
+/// Reglas de una lista de servicios antes de guardarla: nombre y programa obligatorios, nombres
+/// únicos (sin distinguir mayúsculas) y sin `/`, que separa proyecto y servicio en la clave.
+pub fn validate(services: &[ServiceConfig]) -> Result<(), String> {
+    let mut seen = std::collections::HashSet::new();
+    for s in services {
+        let name = s.name.trim();
+        if name.is_empty() {
+            return Err("cada servicio necesita un nombre".into());
+        }
+        if name != s.name || name.contains('/') {
+            return Err(format!("«{}»: el nombre no puede tener «/» ni espacios al principio o al final", s.name));
+        }
+        if !seen.insert(name.to_lowercase()) {
+            return Err(format!("hay dos servicios llamados «{name}»"));
+        }
+        if s.program.trim().is_empty() {
+            return Err(format!("«{name}» necesita un programa"));
+        }
+        if s.timeout_secs == Some(0) {
+            return Err(format!("«{name}»: el límite de espera tiene que ser mayor que 0"));
+        }
+        if s.port == Some(0) {
+            return Err(format!("«{name}»: el puerto tiene que estar entre 1 y 65535"));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn svc(name: &str, program: &str) -> ServiceConfig {
+        ServiceConfig { name: name.into(), program: program.into(), args: vec![], cwd: None, env: BTreeMap::new(), timeout_secs: None, port: None }
+    }
+
+    #[test]
+    fn validate_rejects_bad_lists() {
+        assert!(validate(&[svc("web", "pnpm"), svc("api", "cargo")]).is_ok());
+        assert!(validate(&[]).is_ok());
+        assert!(validate(&[svc("", "pnpm")]).unwrap_err().contains("nombre"));
+        assert!(validate(&[svc("a/b", "pnpm")]).is_err());
+        assert!(validate(&[svc(" web", "pnpm")]).is_err());
+        assert!(validate(&[svc("web", "pnpm"), svc("Web", "x")]).unwrap_err().contains("dos servicios"));
+        assert!(validate(&[svc("web", " ")]).unwrap_err().contains("programa"));
+        assert!(validate(&[ServiceConfig { port: Some(0), ..svc("web", "pnpm") }]).is_err());
+        assert!(validate(&[ServiceConfig { timeout_secs: Some(0), ..svc("web", "pnpm") }]).is_err());
+    }
+
+    #[test]
+    fn empty_optional_fields_are_not_written() {
+        let v = serde_json::to_value(svc("web", "pnpm")).unwrap();
+        assert_eq!(v, serde_json::json!({ "name": "web", "program": "pnpm", "args": [] }));
+    }
 }
 
 fn key(project: &str, service: &str) -> String {

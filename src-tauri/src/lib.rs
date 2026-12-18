@@ -195,6 +195,32 @@ fn project_set_claude(app: AppHandle, project: String, options: rascal_core::ada
     set_project_key(&app, &project, "claude", Some(serde_json::to_value(options).map_err(|e| e.to_string())?))
 }
 
+/// Shell de las terminales nuevas del proyecto: `pwsh`, `powershell`, `cmd`, un ejecutable, o
+/// nada para el predeterminado. Las terminales abiertas siguen con el suyo.
+#[tauri::command]
+fn project_set_shell(app: AppHandle, project: String, shell: Option<String>) -> Result<(), String> {
+    let shell = shell.map(|s| s.trim().to_string()).filter(|s| !s.is_empty() && s != "default");
+    set_project_key(&app, &project, "shell", shell.map(serde_json::Value::String))
+}
+
+/// Reemplaza los servicios del proyecto. Solo con todos detenidos: renombrar o quitar uno en
+/// marcha dejaría su proceso sin entrada en el panel.
+#[tauri::command]
+fn project_set_services(
+    app: AppHandle,
+    sup: State<'_, rascal_core::process::Supervisor>,
+    project: String,
+    services: Vec<services::ServiceConfig>,
+) -> Result<(), String> {
+    services::validate(&services)?;
+    let prefix = format!("{project}/");
+    if sup.list().iter().any(|r| r.key.starts_with(&prefix) && r.status.is_active()) {
+        return Err("detén los servicios de este proyecto antes de cambiarlos".into());
+    }
+    let value = if services.is_empty() { None } else { Some(serde_json::to_value(&services).map_err(|e| e.to_string())?) };
+    set_project_key(&app, &project, "services", value)
+}
+
 /// Cambia (o quita, con `None`) una clave de un proyecto en `projects.json`, sin tocar el resto
 /// del archivo. Escribe en un temporal y lo renombra.
 fn set_project_key(app: &AppHandle, project: &str, key: &str, value: Option<serde_json::Value>) -> Result<(), String> {
@@ -412,6 +438,8 @@ pub fn run() {
             pty_close,
             projects_list,
             project_set_claude,
+            project_set_shell,
+            project_set_services,
             project_add,
             project_remove,
             project_branch,

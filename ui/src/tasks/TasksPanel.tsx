@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { Pencil, Plus, Sparkles } from "lucide-react";
+import { GitBranch, Pencil, Play, Plus } from "lucide-react";
 import { useCurrentProject } from "../projects";
 import { agentLabel, useAgents, type AgentKind, type Attempt } from "../agent/store";
 import { ATTEMPT_STATE } from "../agent/AgentPanel";
@@ -253,8 +253,14 @@ export function TasksPanel() {
                   {t.state === "blocked" && last?.note && <div className="ag-check-note bad">{last.note}</div>}
                   {t.state !== "closed" && (
                     <div className="tk-actions">
-                      <button className="tb-btn primary" onClick={() => void work(t)} title="Crea un intento de esta tarea y abre su sesión">
-                        <Sparkles size={12} /> {t.attempts.length ? "Nuevo intento" : "Empezar"}
+                      {/* Empezar es la acción principal de una tarea nueva; con intentos, lo principal
+                          ocurre en Sesión y «Nuevo intento» se ve igual que allí. */}
+                      <button
+                        className={`tb-btn ${t.attempts.length ? "" : "primary"}`}
+                        onClick={() => void work(t)}
+                        title="Crea un intento de esta tarea (worktree y rama propios) y abre su sesión"
+                      >
+                        {t.attempts.length ? <GitBranch size={12} /> : <Play size={12} />} {t.attempts.length ? "Nuevo intento" : "Empezar"}
                       </button>
                       <button className="tb-btn" onClick={() => setEditing(t.id)}>
                         <Pencil size={12} /> Editar

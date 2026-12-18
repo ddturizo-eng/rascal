@@ -8,7 +8,7 @@ import {
   type IDockviewPanelProps,
 } from "dockview-react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { Plus, RotateCcw } from "lucide-react";
+import { Plus, RotateCcw, Settings } from "lucide-react";
 import { TerminalPanel } from "./terminal/TerminalPanel";
 import { destroySession, pruneSessions, type TermParams } from "./terminal/registry";
 import { useProjectList, type Project } from "./projects";
@@ -17,8 +17,9 @@ import { AppearanceMenu } from "./appearance";
 import { ServicesPanel } from "./services/ServicesPanel";
 import { AgentPanel } from "./agent/AgentPanel";
 import { TasksPanel } from "./tasks/TasksPanel";
-import { setNewTerminal, setOpenPanel } from "./panels";
+import { openPanel, setNewTerminal, setOpenPanel } from "./panels";
 import { NavPanel } from "./NavPanel";
+import { SettingsPanel } from "./settings/SettingsPanel";
 
 type Activity = "build" | "review" | "design";
 const ACTIVITIES: { id: Activity; label: string }[] = [
@@ -53,6 +54,7 @@ const components: Record<string, React.FunctionComponent<IDockviewPanelProps>> =
   services: ServicesPanel,
   session: AgentPanel,
   tasks: TasksPanel,
+  settings: SettingsPanel,
   // Marcadores de layouts guardados antes de que existieran Tareas y el diff en Sesión: se
   // dibujan como su sustituto y `migrateLegacy` los renombra o los quita si sobran.
   detail: TasksPanel,
@@ -62,29 +64,25 @@ const components: Record<string, React.FunctionComponent<IDockviewPanelProps>> =
   preview: () => <Placeholder title="Vista previa" hint="Llega con el spike 6: la app del proyecto en desarrollo, junto a sus referencias." />,
 };
 
-const PANEL_TITLE: Record<string, string> = { services: "Servicios", session: "Sesión", tasks: "Tareas", nav: "Proyecto" };
+const PANEL_TITLE: Record<string, string> = { services: "Servicios", session: "Sesión", tasks: "Tareas", nav: "Proyecto", settings: "Ajustes" };
 
 /** Componente antiguo → el que lo sustituye. */
 const LEGACY: Record<string, string> = { detail: "tasks", diff: "session", checks: "tasks" };
 
 /** Anchos mínimos: por debajo, las cabeceras y las filas se recortan hasta no leerse. */
-const MIN_WIDTH: Record<string, number> = { nav: 180, session: 420, tasks: 260 };
+const MIN_WIDTH: Record<string, number> = { nav: 180, session: 420, tasks: 260, settings: 320 };
 
 const componentOf = (c: string) => LEGACY[c] ?? c;
 
 /** Tras cargar un layout guardado: renombra los marcadores antiguos o los quita si su
  *  sustituto ya está, y aplica los anchos mínimos. */
-function migrateLegacy(api: DockviewApi) {
+function migrateLegacy(api: DockviewApi, activity: Activity) {
   const present = new Set(api.panels.filter((p) => !(p.api.component in LEGACY)).map((p) => p.api.component));
   for (const panel of [...api.panels]) {
     const target = LEGACY[panel.api.component];
     if (!target) continue;
     if (present.has(target)) {
-      // El hueco del panel quitado va a Sesión, el panel principal, no al vecino que toque.
-      const freed = panel.group.panels.length === 1 ? panel.group.api.width : 0;
       api.removePanel(panel);
-      const main = api.panels.find((p) => componentOf(p.api.component) === "session");
-      if (freed && main) main.group.api.setSize({ width: main.group.api.width + freed });
     } else {
       present.add(target);
       panel.api.setTitle(PANEL_TITLE[target]);
@@ -93,6 +91,27 @@ function migrateLegacy(api: DockviewApi) {
   for (const panel of api.panels) {
     const min = MIN_WIDTH[componentOf(panel.api.component)];
     if (min) panel.group.api.setConstraints({ minimumWidth: min });
+  }
+  requestAnimationFrame(() => balanceOnce(api, activity));
+}
+
+/** Una vez por actividad: los layouts guardados antes de quitar Detalle dejaron a Sesión más
+ *  estrecha que Tareas. Se devuelve el ancho a Sesión; después manda lo que elija el usuario.
+ *  Va un fotograma después de cargar: antes, dockview aún no tiene medidas. */
+function balanceOnce(api: DockviewApi, activity: Activity) {
+  const flag = `rascal.layout.balanced.v3.${activity}`;
+  try {
+    if (localStorage.getItem(flag)) return;
+    const session = api.panels.find((p) => componentOf(p.api.component) === "session");
+    const tasks = api.panels.find((p) => componentOf(p.api.component) === "tasks");
+    if (!session || !tasks || session.group === tasks.group) return localStorage.setItem(flag, "1");
+    if (!session.group.api.width) return; // sin medir todavía: se intenta en la próxima carga
+    if (session.group.api.width < tasks.group.api.width) tasks.group.api.setSize({ width: 340 });
+    const nav = api.panels.find((p) => p.api.component === "nav");
+    if (nav && nav.group !== session.group && nav.group.api.width > 320) nav.group.api.setSize({ width: 248 });
+    localStorage.setItem(flag, "1");
+  } catch {
+    /* sin localStorage: no se reequilibra */
   }
 }
 
@@ -206,7 +225,7 @@ export function App() {
       api.clear();
     }
     if (!restored) buildDefault(api, a);
-    migrateLegacy(api);
+    migrateLegacy(api, a);
     switching.current = false;
   }, []);
 
@@ -254,13 +273,21 @@ export function App() {
         const existing = api.panels.find((p) => componentOf(p.api.component) === id);
         if (existing) return existing.api.setActive();
         const sibling = api.panels.find((p) => p.api.component === "terminal");
-        api.addPanel({
+        // Ajustes se abre como pestaña junto a Tareas (o Sesión): sitio para formularios.
+        const side = api.panels.find((p) => componentOf(p.api.component) === "tasks") ?? api.panels.find((p) => componentOf(p.api.component) === "session");
+        const panel = api.addPanel({
           id,
           component: id,
           title: PANEL_TITLE[id] ?? id,
           position:
-            id === "session" || id === "tasks" || !sibling ? { direction: id === "session" || id === "tasks" ? "right" : "below" } : { referencePanel: sibling.id, direction: "within" },
+            id === "settings" && side
+              ? { referencePanel: side.id, direction: "within" }
+              : id === "session" || id === "tasks" || id === "settings" || !sibling
+                ? { direction: id === "session" || id === "tasks" || id === "settings" ? "right" : "below" }
+                : { referencePanel: sibling.id, direction: "within" },
         });
+        const min = MIN_WIDTH[id];
+        if (min) panel.group.api.setConstraints({ minimumWidth: min });
       });
       load(event.api, activityRef.current);
       event.api.onDidLayoutChange(save);
@@ -324,6 +351,9 @@ export function App() {
         <span className="spacer" />
         <NewTerminalMenu onPick={newTerminal} />
         <AppearanceMenu />
+        <button className="tb-btn icon" title="Ajustes: avisos, shell y servicios del proyecto" aria-label="Ajustes" onClick={() => openPanel("settings")}>
+          <Settings size={14} />
+        </button>
         <button className="tb-btn icon" title="Restablecer el layout de esta actividad" onClick={resetLayout}>
           <RotateCcw size={14} />
         </button>

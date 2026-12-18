@@ -20,9 +20,9 @@ El flujo funciona de punta a punta y el panel Sesión concentra bien el ciclo in
 | 8 | El aviso de apertura de sesión repetía la ruta completa del worktree en tres líneas. | Menor | Arreglado: solo el nombre del intento (la ruta está en la fila del intento y en VS Code). |
 | 9 | La pestaña de la columna izquierda salía como `Proyec ⌄ 1` por falta de ancho. | Menor | Arreglado: anchos mínimos por panel (Proyecto 180, Sesión 420, Tareas 260). |
 | 10 | Review y Design abrían marcadores vacíos (Diff, Checks, Referencias, Vista previa). | Moderada | Review arreglado: Sesión + Tareas (el diff y el check viven en Sesión). Design sigue vacío hasta el spike 6; sus marcadores lo dicen. |
-| 11 | El interruptor de avisos está en un botón con icono de imagen titulado «Fondo y paneles». | Menor | Mitigado: el botón se llama «Apariencia y avisos». Un menú de ajustes propio queda pendiente. |
-| 12 | Servicios vacío decía «Agrégalos en projects.json (campo services)» sin decir dónde ni qué campos. | Menor | Mitigado: el texto explica el campo y sus datos. Un editor como el del check queda pendiente. |
-| 13 | Sesión queda estrecha (≈520 px) frente a Tareas (≈880 px) en layouts migrados sin el reparto nuevo. | Menor | Pendiente para layouts ya migrados: «Restablecer layout» los arregla. |
+| 11 | El interruptor de avisos está en un botón con icono de imagen titulado «Fondo y paneles». | Menor | Arreglado (pasada 2): panel «Ajustes» con engranaje en la barra; los avisos están allí y «Fondo y paneles» vuelve a ser solo apariencia. |
+| 12 | Servicios vacío decía «Agrégalos en projects.json (campo services)» sin decir dónde ni qué campos. | Menor | Arreglado (pasada 2): Ajustes edita servicios (nombre, programa, argumentos, carpeta, puerto, espera) y shell del proyecto; Servicios vacío explica qué son y lleva a Ajustes. |
+| 13 | Sesión queda estrecha (≈520 px) frente a Tareas (≈880 px) en layouts migrados sin el reparto nuevo. | Menor | Arreglado (pasada 2): una vez por actividad, si Sesión es más estrecha que Tareas, Tareas vuelve a 340 px y Proyecto a 248 px; después manda el usuario. |
 
 ## Jerarquía
 
@@ -34,14 +34,14 @@ El flujo funciona de punta a punta y el panel Sesión concentra bien el ciclo in
 
 | Elemento | Problema | Estado |
 |---|---|---|
-| «Nuevo intento» | Icono de rama en Sesión y de destello en Tareas; secundario en uno, primario en otro. | Pendiente |
+| «Nuevo intento» | Icono de rama en Sesión y de destello en Tareas; secundario en uno, primario en otro. | Arreglado: rama y secundario en los dos; en Tareas solo «Empezar» (sin intentos) es primario. |
 | Estados | Tres vocabularios (sesión, intento, tarea). | Alineados (hallazgo 6) |
 | Avisos en cursiva | Los avisos del sistema y la conversación usan el mismo gris; tres párrafos de aviso por sesión. | Reducido (hallazgo 8) |
 
 ## Accesibilidad
 
 - Las filas de navegación son ahora `<button>` dentro de `<nav aria-label="Proyecto">`: se alcanzan con teclado.
-- Contraste: el gris terciario de metadatos (`desde HEAD · 9a52308`, `#1 · 0.3 s`) sobre el fondo oscuro con imagen queda justo; revisar con el ajuste de opacidad de paneles.
+- Contraste: el gris terciario de metadatos (blanco 40 %) daba 3,8:1 sobre el panel, por debajo del 4,5:1 de AA para texto pequeño. Sube a 50 % en `app.css` (5,3:1 sobre gray-900) sin tocar los tokens aprobados. Con fondo de imagen y paneles muy transparentes puede bajar: depende de la imagen.
 - Los botones solo-icono de la fila del check (editar, salida) tienen `title` y `aria-label`; el de salida indica si está pulsado.
 
 ## Lo que funciona

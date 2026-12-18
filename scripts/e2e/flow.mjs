@@ -101,6 +101,10 @@ window.__e2e = {
     Object.getOwnPropertyDescriptor(proto, "value").set.call(el, value);
     el.dispatchEvent(new Event("input", { bubbles: true }));
   },
+  pick(el, value) {
+    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set.call(el, value);
+    el.dispatchEvent(new Event("change", { bubbles: true }));
+  },
   state: () => document.querySelector(".ag-state")?.textContent ?? "",
   badge: () => document.querySelector(".ag-check-badge")?.textContent ?? "",
   rows: () => [...document.querySelectorAll(".ag-list > *")].map((e) => e.innerText.replace(/\\s+/g, " ").trim()),
@@ -384,6 +388,55 @@ async function main() {
       if (saved.notifications !== true) throw new Error("notifications_set no guardó: " + JSON.stringify(saved));
       if (!avisos.every((a) => a.title === "Rascal · E2E" && a.project === PROJECT)) throw new Error("título o proyecto: " + JSON.stringify(avisos[0]));
       if (!avisos[3].body.includes(`${TASK}-1`)) throw new Error("el aviso del check no nombra el intento: " + avisos[3].body);
+    });
+
+    await step("ajustes: shell y servicios del proyecto desde la interfaz", async () => {
+      const projectsFile = join(data, "projects.json");
+      const saved = () => JSON.parse(readFileSync(projectsFile, "utf8")).find((p) => p.id === PROJECT);
+      // Servicios vacío lleva a Ajustes.
+      await page.eval("[...document.querySelectorAll('.nav .row')].find((e) => e.querySelector('.nav-label')?.textContent === 'Servicios').click(), true");
+      await until("enlace a Ajustes", "!!__e2e.btn('Configurar en Ajustes')");
+      await page.eval("__e2e.click('Configurar en Ajustes'), true");
+      await until("panel de ajustes", "!!document.querySelector('.settings-panel .st-form')");
+      // Shell: cmd.
+      await page.eval("__e2e.pick(document.querySelector('.settings-panel select'), 'cmd'), true");
+      await sleep(100);
+      await page.eval("__e2e.click('Guardar', document.querySelectorAll('.settings-panel .st-form')[0]), true");
+      await until("shell guardado", "document.querySelectorAll('.settings-panel .st-ok').length === 1");
+      if (saved().shell !== "cmd") throw new Error("shell en projects.json: " + saved().shell);
+      // Dos servicios con el mismo nombre: rechazo sin escribir.
+      const form = "document.querySelectorAll('.settings-panel .st-form')[1]";
+      const fill = (i, name, program, args) => `(() => {
+        const f = ${form}.querySelectorAll('.st-service')[${i}].querySelectorAll('input');
+        __e2e.type(f[0], ${JSON.stringify(name)}); __e2e.type(f[1], ${JSON.stringify(program)}); __e2e.type(f[2], ${JSON.stringify(args)});
+        return true;
+      })()`;
+      await page.eval(`__e2e.click('Servicio', ${form}), true`);
+      await page.eval(`__e2e.click('Servicio', ${form}), true`);
+      await until("dos servicios en el formulario", `${form}.querySelectorAll('.st-service').length === 2`);
+      await page.eval(fill(0, "web", "node", 'server.js --title "mi web"'));
+      await page.eval(fill(1, "Web", "node", "otro.js"));
+      await sleep(100);
+      await page.eval(`__e2e.click('Guardar', ${form}), true`);
+      await until("rechazo por nombre repetido", `${form}.querySelector('.error')?.textContent.includes('dos servicios')`);
+      if (saved().services?.length) throw new Error("se guardó una lista inválida");
+      // Quitar el repetido y guardar.
+      await page.eval(`__e2e.click('Quitar el servicio Web', ${form}), true`);
+      await sleep(100);
+      await page.eval(`__e2e.click('Guardar', ${form}), true`);
+      await until("servicio guardado", `!!${form}.querySelector('.st-ok')`);
+      const svc = saved().services;
+      const one = svc?.length === 1 ? svc[0] : {};
+      if (Object.keys(one).sort().join() !== "args,name,program" || one.name !== "web" || one.program !== "node" || JSON.stringify(one.args) !== JSON.stringify(["server.js", "--title", "mi web"])) throw new Error("servicios en projects.json: " + JSON.stringify(svc));
+      await until("servicio en el panel Servicios", "[...document.querySelectorAll('.svc-name')].some((e) => e.textContent === 'web')");
+      if (KEEP) await page.shot(join(tmp, "ajustes.png"));
+      // Dejar el proyecto como estaba para el paso siguiente.
+      await page.eval("window.__TAURI_INTERNALS__.invoke('project_set_services', { project: 'e2e', services: [] })");
+      await page.eval("window.__TAURI_INTERNALS__.invoke('project_set_shell', { project: 'e2e', shell: null })");
+      if (saved().services || saved().shell) throw new Error("no se limpiaron los ajustes: " + JSON.stringify(saved()));
+      // Ajustes se abrió como pestaña junto a Tareas: volver a Tareas.
+      await page.eval("[...document.querySelectorAll('.nav .row')].find((e) => e.querySelector('.nav-label')?.textContent === 'Tareas').click(), true");
+      await until("Tareas visible", "!!document.querySelector('.tasks')");
     });
 
     await step("registrar proyectos: duplicado, worktree, alta, cambio y baja", async () => {

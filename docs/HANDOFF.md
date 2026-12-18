@@ -58,14 +58,11 @@ Primero se cierra la **Fase 1 · MVP local usable** de [PRODUCT_BLUEPRINT §14](
 
 ## Pendientes de diseño y usabilidad
 
-Primera pasada hecha (ver `docs/design/CRITICA-01.md`): navegación útil, sin panel Detalle (migración de layouts guardados), Review = Sesión + Tareas, botones que no se cortan, rechazos sin estado «Error», vocabulario de estados alineado y rutas relativas. Queda:
+Dos pasadas hechas (ver `docs/design/CRITICA-01.md`): navegación útil, sin panel Detalle (migración de layouts guardados y reequilibrio de anchos una vez), Review = Sesión + Tareas, botones que no se cortan, rechazos sin estado «Error», vocabulario de estados alineado, rutas relativas, «Nuevo intento» igual en Sesión y Tareas, panel **Ajustes** (engranaje: avisos, shell y servicios del proyecto) y gris terciario a 50 % por contraste. Queda:
 
-- «Nuevo intento» con icono y peso distintos en Sesión y en Tareas.
-- Un menú de ajustes propio (hoy los avisos van en «Apariencia y avisos»).
-- Editor de servicios y shell del proyecto (hoy solo en `projects.json`).
-- Layouts ya migrados sin el reparto nuevo: Sesión estrecha hasta «Restablecer layout».
 - Design sigue con marcadores hasta el spike 6.
-- Contraste del gris terciario sobre fondos con imagen.
+- Variables de entorno de los servicios: se conservan, pero solo se editan en `projects.json`.
+- Contraste sobre fondos de imagen con paneles muy transparentes: depende de la imagen.
 
 ## Cómo probar en la app sin tocar repos reales
 

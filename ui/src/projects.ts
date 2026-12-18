@@ -39,6 +39,20 @@ export interface ServiceConfig {
   cwd?: string | null;
   port?: number | null;
   timeoutSecs?: number | null;
+  /** Variables de entorno: el editor las conserva tal cual. */
+  env?: Record<string, string>;
+}
+
+/** Shell de las terminales nuevas del proyecto (`null`: el predeterminado). */
+export async function setProjectShell(project: string, shell: string | null): Promise<void> {
+  await invoke("project_set_shell", { project, shell });
+  await reloadProjects();
+}
+
+/** Reemplaza los servicios del proyecto; Rust valida y exige que estén detenidos. */
+export async function setProjectServices(project: string, services: ServiceConfig[]): Promise<void> {
+  await invoke("project_set_services", { project, services });
+  await reloadProjects();
 }
 
 interface ProjectList {
