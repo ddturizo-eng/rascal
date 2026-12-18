@@ -370,7 +370,7 @@ html:not([data-bg="mica"]) .titlebar .status { display: none; }
 .st-row { display: flex; gap: 8px; align-items: flex-end; flex-wrap: wrap; }
 .st-field { display: flex; flex-direction: column; gap: 3px; min-width: 0; font: var(--s-type-meta); color: var(--s-text-secondary); }
 .st-field.grow { flex: 1 1 160px; }
-.st-field.small { flex: 0 0 84px; }
+.st-field.small { flex: 0 0 96px; }
 .st-field input, .st-field select { height: 28px; min-width: 0; padding: 0 8px; border: 1px solid var(--s-border-subtle); border-radius: 8px; background: var(--c-terminal-bg); color: var(--s-text-primary); font: var(--s-type-body); user-select: text; }
 .st-field input:focus-visible, .st-field select:focus-visible { outline: none; box-shadow: var(--s-focus-ring); }
 .st-service { margin: 0; padding: 8px 10px; display: flex; flex-direction: column; gap: 8px; border: 1px solid var(--s-border-subtle); border-radius: 10px; background: var(--s-fill-hover); }

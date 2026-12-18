@@ -52,7 +52,7 @@ Pendientes de Codex: comprobar el modelo al abrir la sesión (el modelo efectivo
 Primero se cierra la **Fase 1 · MVP local usable** de [PRODUCT_BLUEPRINT §14](product/PRODUCT_BLUEPRINT.md). Lo de diseño (spike 6, `DESIGN.md`, OTel) es de las fases 2 y 3 y va después.
 
 1. Segundo agente en uso real o revisión cruzada (Codex está en pausa; decidir con el usuario).
-2. Caso de aceptación integral en Averyn: frontend y API como servicios, ciclo de tarea con dos agentes y QA.
+2. Caso de aceptación integral: hecho en un clon de ABIS-UPC en lugar de Averyn ([PILOTO-ABIS](product/PILOTO-ABIS.md)). Ciclo completo con Claude real, servicios y check. Faltan dos piezas para darlo por cumplido: **integrar lo aprobado** (hoy «Aprobar y cerrar» no hace commit ni merge) y **dos agentes a la vez** (hoy una sesión por proyecto). Además: proponer la petición desde la tarea y mostrar el Markdown del agente.
 3. Pasada de diseño y usabilidad (ver abajo), pedida por el usuario el 2026-12-18.
 4. Después, según [DISENO-Y-VISUALIZACION §Orden propuesto](product/DISENO-Y-VISUALIZACION.md): spike 6 ampliado, `DESIGN.md` de Rascal, trazas OTel.
 

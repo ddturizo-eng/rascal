@@ -169,7 +169,7 @@ function fromDraft(d: Draft): ServiceConfig {
     args: parseArgs(d.args),
     cwd: d.cwd.trim() || null,
     port: num(d.port, "el puerto"),
-    timeoutSecs: num(d.timeout, "el límite de espera"),
+    timeoutSecs: num(d.timeout, "el límite de tiempo"),
   };
   if (d.env && Object.keys(d.env).length) out.env = d.env;
   return out;
@@ -239,8 +239,14 @@ function ServicesForm({ project }: { project: Project }) {
               <input value={d.port} inputMode="numeric" placeholder="—" title="Rascal lo da por listo cuando el puerto responde" onChange={(e) => change(i, { port: e.target.value })} />
             </label>
             <label className="st-field small">
-              <span>Espera (s)</span>
-              <input value={d.timeout} inputMode="numeric" placeholder="—" title="Tiempo máximo para quedar listo" onChange={(e) => change(i, { timeout: e.target.value })} />
+              <span>Límite (s)</span>
+              <input
+                value={d.timeout}
+                inputMode="numeric"
+                placeholder="sin límite"
+                title="Tiempo total de vida: al cumplirse, Rascal detiene el servicio. Déjalo vacío para servidores que corren hasta que los detienes; úsalo para comandos que terminan (typecheck, tests)."
+                onChange={(e) => change(i, { timeout: e.target.value })}
+              />
             </label>
           </div>
           {d.env && Object.keys(d.env).length > 0 && (

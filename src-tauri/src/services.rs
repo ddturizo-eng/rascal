@@ -49,7 +49,7 @@ pub fn validate(services: &[ServiceConfig]) -> Result<(), String> {
             return Err(format!("«{name}» necesita un programa"));
         }
         if s.timeout_secs == Some(0) {
-            return Err(format!("«{name}»: el límite de espera tiene que ser mayor que 0"));
+            return Err(format!("«{name}»: el límite de tiempo tiene que ser mayor que 0"));
         }
         if s.port == Some(0) {
             return Err(format!("«{name}»: el puerto tiene que estar entre 1 y 65535"));
