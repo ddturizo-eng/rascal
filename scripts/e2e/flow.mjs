@@ -141,6 +141,7 @@ async function main() {
   writeFileSync(join(data, "settings.json"), JSON.stringify({ notifications: false }));
   const appLog = join(tmp, "app.log");
   const notifyLog = join(tmp, "avisos.jsonl");
+  const editorLog = join(tmp, "editor.jsonl");
   const out = (await import("node:fs")).openSync(appLog, "w");
   const env = {
     ...process.env,
@@ -148,6 +149,8 @@ async function main() {
     RASCAL_WORKTREES: worktrees,
     RASCAL_CLAUDE: join(HERE, "fake-claude.cmd"),
     RASCAL_NOTIFY_LOG: notifyLog,
+    RASCAL_EDITOR: join(HERE, "fake-editor.cmd"),
+    E2E_EDITOR_LOG: editorLog,
     WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${CDP_PORT}`,
   };
   log("lanzando `pnpm tauri dev` (la primera vez compila)…");
@@ -273,6 +276,22 @@ async function main() {
     const file = join(worktree, "saludo.txt");
     if (!existsSync(file) || readFileSync(file, "utf8") !== CONTENT) throw new Error(`el agente no escribió ${file}`);
     if (!worktree.startsWith(worktrees)) throw new Error(`el worktree no está en la carpeta aislada: ${worktree}`);
+
+    await step("abrir en VS Code el worktree del intento y el proyecto", async () => {
+      const opened = async (folder) => {
+        const end = Date.now() + 15_000;
+        while (Date.now() < end) {
+          const lines = existsSync(editorLog) ? readFileSync(editorLog, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : [];
+          if (lines.some((args) => args.length === 1 && args[0].toLowerCase() === folder.toLowerCase())) return;
+          await sleep(250);
+        }
+        throw new Error(`el editor no recibió ${folder}: ${existsSync(editorLog) ? readFileSync(editorLog, "utf8") : "(sin llamadas)"}`);
+      };
+      await page.eval("__e2e.click('Abrir el intento en VS Code'), true");
+      await opened(worktree);
+      await page.eval("__e2e.click('Abrir el proyecto en VS Code'), true");
+      await opened(repo);
+    });
 
     await step("cerrar la sesión", async () => {
       await page.eval("__e2e.click('Cerrar la sesión'), true");

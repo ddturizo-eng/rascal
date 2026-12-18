@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { FileDiff, FilePen, GitBranch, Play, Plus, Power, SendHorizontal, ShieldAlert, SlidersHorizontal, Sparkles, Square, TerminalSquare, Wrench } from "lucide-react";
+import { Code, FileDiff, FilePen, GitBranch, Play, Plus, Power, SendHorizontal, ShieldAlert, SlidersHorizontal, Sparkles, Square, TerminalSquare, Wrench } from "lucide-react";
 import { CLAUDE_DEFAULTS, setClaudeOptions, useCurrentProject, useProjectList, type ClaudeOptions } from "../projects";
 import { CheckBar } from "./CheckBar";
 import {
@@ -153,6 +153,7 @@ function AttemptBar({
   onSelect,
   onRefresh,
   onOpenFile,
+  onOpenEditor,
 }: {
   attempt: Attempt;
   attempts: Attempt[];
@@ -165,6 +166,7 @@ function AttemptBar({
   onSelect: (id: number) => void;
   onRefresh: () => void;
   onOpenFile: (path: string) => void;
+  onOpenEditor: () => void;
 }) {
   // La lista puede ir por detrás de la vista (intento recién creado): el actual siempre está.
   const options = attempts.some((a) => a.id === attempt.id) ? attempts : [attempt, ...attempts];
@@ -194,6 +196,16 @@ function AttemptBar({
         </span>
         <span className={`ag-attempt-state s-${attempt.state}`}>{ATTEMPT_STATE[attempt.state]}</span>
         <span className="spacer" />
+        {attempt.state !== "failed" && attempt.state !== "creating" && (
+          <button
+            className="tb-btn icon"
+            onClick={onOpenEditor}
+            aria-label="Abrir el intento en VS Code"
+            title={`Abrir el worktree del intento en VS Code: ${attempt.worktree}`}
+          >
+            <Code size={14} />
+          </button>
+        )}
         <button className="tb-btn" onClick={onReview} title="Archivos cambiados frente a la base, con la huella del estado revisable">
           <FileDiff size={12} /> Cambios
         </button>
@@ -587,6 +599,7 @@ export function AgentPanel() {
           onReview={() => void toggleReview()}
           onSelect={(id) => project && void selectAttempt(project, id)}
           onRefresh={refreshAttempts}
+          onOpenEditor={() => project && void useAgents.getState().openEditor(project, attempt.id)}
         />
       )}
       {attempt && project && <CheckBar project={project} attempt={attempt} />}

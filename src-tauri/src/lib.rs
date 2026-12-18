@@ -280,6 +280,24 @@ fn project_remove(app: AppHandle, agents: State<'_, agent::Agents>, sup: State<'
     write_projects_doc(&file, &doc)
 }
 
+/// Abre en VS Code la raíz del proyecto o, con `attempt`, el worktree de ese intento. La ruta
+/// se resuelve aquí: la UI no manda rutas.
+#[tauri::command(async)]
+fn open_in_editor(app: AppHandle, agents: State<'_, agent::Agents>, project: String, attempt: Option<i64>) -> Result<(), String> {
+    let folder = match attempt {
+        Some(id) => {
+            let a = agents.attempts()?.get(id)?;
+            if a.project != project {
+                return Err(format!("el intento {} no es de este proyecto", a.name));
+            }
+            a.worktree
+        }
+        None => agent::project_root(&app, &project)?,
+    };
+    let editor = rascal_core::editor::default_editor().ok_or("no se encontró VS Code: instálalo, añade `code` al PATH o define RASCAL_EDITOR con la ruta del editor")?;
+    rascal_core::editor::open_folder(&editor, &folder)
+}
+
 /// Rama actual del checkout principal del proyecto, o el commit corto si no hay rama.
 #[tauri::command(async)]
 fn project_branch(app: AppHandle, id: String) -> Result<String, String> {
@@ -397,6 +415,7 @@ pub fn run() {
             project_add,
             project_remove,
             project_branch,
+            open_in_editor,
             checks::project_set_check,
             wallpaper_set,
             wallpaper_get,

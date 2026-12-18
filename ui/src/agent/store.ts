@@ -129,6 +129,8 @@ interface AgentsState {
   /** Muestra otro intento en el panel (sin sesión abierta). */
   select: (project: string, id: number) => Promise<void>;
   review: (project: string) => Promise<Review | null>;
+  /** Abre en VS Code el worktree del intento (con `attempt`) o la raíz del proyecto. */
+  openEditor: (project: string, attempt?: number) => Promise<void>;
   send: (project: string, text: string) => Promise<boolean>;
   decide: (project: string, requestId: string, decision: string) => Promise<void>;
   cancel: (project: string) => Promise<void>;
@@ -187,6 +189,7 @@ export const useAgents = create<AgentsState>((set) => {
       return result;
     },
     select: async (project, id) => void (await run(project, () => invoke("attempt_select", { project, id }))),
+    openEditor: async (project, attempt) => void (await run(project, () => invoke("open_in_editor", { project, attempt: attempt ?? null }))),
     review: async (project) => {
       let result: Review | null = null;
       await run(project, async () => {

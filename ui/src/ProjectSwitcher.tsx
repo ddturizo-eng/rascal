@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { ChevronDown, Check, FolderOpen, Plus, X } from "lucide-react";
+import { ChevronDown, Check, Code, FolderOpen, Plus, X } from "lucide-react";
 import { addProject, removeProject, useCurrentProject, useProjectList } from "./projects";
 
 /** Elige la carpeta con el diálogo del sistema. `null` si se cancela. */
@@ -109,6 +109,22 @@ export function ProjectSwitcher() {
         {branch && <span className="branch">{branch}</span>}
         <ChevronDown size={14} />
       </button>
+      {project && (
+        <button
+          className="tb-btn icon"
+          title={`Abrir ${project.name} en VS Code`}
+          aria-label="Abrir el proyecto en VS Code"
+          onClick={() =>
+            invoke("open_in_editor", { project: project.id, attempt: null }).catch((err) => {
+              setError(String(err));
+              setAdding(false);
+              setOpen(true);
+            })
+          }
+        >
+          <Code size={14} />
+        </button>
+      )}
       {open && (
         <div className="menu pj-menu" role="menu">
           {!adding &&

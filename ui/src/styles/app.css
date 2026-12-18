@@ -349,3 +349,5 @@ html:not([data-bg="mica"]) .titlebar .status { display: none; }
 .pj-add input:focus-visible { outline: none; box-shadow: var(--s-focus-ring); }
 .pj-add-hint { font: var(--s-type-meta); color: var(--s-text-tertiary); }
 .menu .pj-add .tb-btn { flex-direction: row; align-items: center; }
+.menu-wrap.pj { display: flex; align-items: center; gap: 2px; }
+.ag-attempt-row .tb-btn { flex: none; white-space: nowrap; }

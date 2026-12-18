@@ -11,6 +11,7 @@ pub mod attempt;
 pub mod check;
 pub mod git;
 pub mod contained;
+pub mod editor;
 pub mod process;
 pub mod project;
 pub mod pty;

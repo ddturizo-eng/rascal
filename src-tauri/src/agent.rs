@@ -543,7 +543,7 @@ fn approval_text(label: &str, a: &adapter::ApprovalPrompt) -> String {
         _ => format!("{label} pide usar {}", a.tool.as_deref().unwrap_or("una herramienta")),
     };
     // Un archivo se nombra relativo a la carpeta del intento: la ruta completa no cabe en el aviso.
-    let file = (a.kind == "fileChange").then(|| a.command.as_deref()).flatten().map(|p| {
+    let file = a.command.as_deref().filter(|_| a.kind == "fileChange").map(|p| {
         let path = std::path::Path::new(p);
         a.cwd.as_deref().and_then(|c| path.strip_prefix(c).ok()).or_else(|| path.file_name().map(std::path::Path::new)).unwrap_or(path).to_string_lossy().into_owned()
     });
