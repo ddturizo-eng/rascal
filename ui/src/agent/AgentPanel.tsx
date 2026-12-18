@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { FileDiff, FilePen, GitBranch, Play, Plus, Power, SendHorizontal, ShieldAlert, SlidersHorizontal, Sparkles, Square, TerminalSquare, Wrench } from "lucide-react";
-import { CLAUDE_DEFAULTS, listProjects, setClaudeOptions, useCurrentProject, type ClaudeOptions, type Project } from "../projects";
+import { CLAUDE_DEFAULTS, setClaudeOptions, useCurrentProject, useProjectList, type ClaudeOptions } from "../projects";
 import { CheckBar } from "./CheckBar";
 import {
   AGENT_LABEL,
@@ -407,9 +407,8 @@ function AccountBar({ account, error, onRecheck }: { account: Account | null; er
 }
 
 export function AgentPanel() {
-  const [projects, setProjects] = useState<Project[]>([]);
+  const projects = useProjectList();
   const project = useCurrentProject((s) => s.id);
-  const setProject = useCurrentProject((s) => s.set);
   const [draft, setDraft] = useState("");
   const session = useAgents((s) => (project ? s.sessions[project] : undefined));
   const error = useAgents((s) => (project ? s.errors[project] : undefined));
@@ -469,15 +468,6 @@ export function AgentPanel() {
   const listRef = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
 
-  useEffect(() => {
-    void listProjects().then((ps) => {
-      setProjects(ps);
-      const cur = useCurrentProject.getState().id;
-      if (!(cur && ps.some((p) => p.id === cur)) && ps[0]) setProject(ps[0].id);
-    });
-  }, []);
-
-  const pick = (id: string) => setProject(id);
 
   const state = session?.state;
   const items = session?.items ?? [];
@@ -507,13 +497,6 @@ export function AgentPanel() {
   return (
     <div className="agent">
       <div className="ag-head">
-        <select value={project ?? ""} onChange={(e) => pick(e.target.value)} aria-label="Proyecto">
-          {projects.map((p) => (
-            <option key={p.id} value={p.id}>
-              {p.name}
-            </option>
-          ))}
-        </select>
         <span className="ag-provider" title={attempt?.agent === "claude" && account?.plan ? `Claude Code · plan ${account.plan}` : undefined}>
           {label}
         </span>
@@ -581,7 +564,6 @@ export function AgentPanel() {
           onClose={() => setSettings(false)}
           onSave={async (o) => {
             await setClaudeOptions(project, o);
-            setProjects((ps) => ps.map((p) => (p.id === project ? { ...p, claude: o } : p)));
           }}
         />
       )}

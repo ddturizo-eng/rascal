@@ -1,4 +1,5 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
+import { useEffect } from "react";
 import { create } from "zustand";
 
 /** Proyecto de `projects.json` en la carpeta de datos de la app. */
@@ -27,7 +28,7 @@ export const CLAUDE_DEFAULTS: ClaudeOptions = { profile: "isolated", permissionM
 /** Guarda las opciones de Claude del proyecto en `projects.json`. Valen desde la próxima sesión. */
 export async function setClaudeOptions(project: string, options: ClaudeOptions): Promise<void> {
   await invoke("project_set_claude", { project, options });
-  cache = null;
+  await reloadProjects();
 }
 
 /** Servicio configurado en projects.json. El comando no sale de la UI: Rust lo lee del archivo. */
@@ -40,21 +41,67 @@ export interface ServiceConfig {
   timeoutSecs?: number | null;
 }
 
+interface ProjectList {
+  list: Project[];
+  loaded: boolean;
+}
+
+/** Lista de proyectos compartida por todos los paneles. Se recarga al añadir o quitar uno. */
+export const useProjects = create<ProjectList>(() => ({ list: [], loaded: false }));
+
 let cache: Promise<Project[]> | null = null;
 
+/** Lee `projects.json` una vez; `reloadProjects` fuerza otra lectura. */
 export function listProjects(): Promise<Project[]> {
   if (!isTauri()) return Promise.resolve([]);
-  cache ??= invoke<Project[]>("projects_list").catch((err) => {
-    cache = null;
-    console.error("projects_list", err);
-    return [];
-  });
+  cache ??= invoke<Project[]>("projects_list").then(
+    (list) => {
+      useProjects.setState({ list, loaded: true });
+      // El proyecto elegido ya no existe (o nunca se eligió): el primero.
+      const cur = useCurrentProject.getState().id;
+      if (list[0] && !list.some((p) => p.id === cur)) useCurrentProject.getState().set(list[0].id);
+      return list;
+    },
+    (err) => {
+      cache = null;
+      console.error("projects_list", err);
+      return [];
+    },
+  );
   return cache;
 }
 
-/** Proyecto activo. Hasta que exista el selector de proyecto, es el primero de la lista. */
+export function reloadProjects(): Promise<Project[]> {
+  cache = null;
+  return listProjects();
+}
+
+/** Registra la carpeta (o el repositorio que la contiene) como proyecto y lo deja elegido. */
+export async function addProject(path: string, name?: string): Promise<Project> {
+  const project = await invoke<Project>("project_add", { path, name: name?.trim() || null });
+  await reloadProjects();
+  useCurrentProject.getState().set(project.id);
+  return project;
+}
+
+/** Quita el proyecto de la lista. No borra nada del disco. */
+export async function removeProject(id: string): Promise<void> {
+  await invoke("project_remove", { id });
+  await reloadProjects();
+}
+
+/** Proyectos, cargados al primer uso. */
+export function useProjectList(): Project[] {
+  const list = useProjects((s) => s.list);
+  useEffect(() => void listProjects(), []);
+  return list;
+}
+
+/** Proyecto activo: el elegido en la barra superior. */
 export async function defaultProject(): Promise<Project | undefined> {
-  return (await listProjects())[0];
+  const list = await listProjects();
+  const cur = useCurrentProject.getState().id;
+  return list.find((p) => p.id === cur) ?? list[0];
 }
 
 const CURRENT_KEY = "rascal.agent.project";

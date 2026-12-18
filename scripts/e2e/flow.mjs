@@ -104,6 +104,9 @@ window.__e2e = {
   state: () => document.querySelector(".ag-state")?.textContent ?? "",
   badge: () => document.querySelector(".ag-check-badge")?.textContent ?? "",
   rows: () => [...document.querySelectorAll(".ag-list > *")].map((e) => e.innerText.replace(/\\s+/g, " ").trim()),
+  openProjects() {
+    if (document.querySelector(".pj-btn").getAttribute("aria-expanded") !== "true") document.querySelector(".pj-btn").click();
+  },
   task: (key) => [...document.querySelectorAll(".tk-item")].find((e) => e.querySelector(".tk-row code")?.textContent === key),
   taskState: (key) => window.__e2e.task(key)?.querySelector(".tk-state")?.textContent ?? "",
 };
@@ -189,11 +192,11 @@ async function main() {
     })()`);
     await page.eval("location.reload(), true");
     await sleep(1000);
-    await until("panel recargado", "document.readyState === 'complete' && !!document.querySelector('.ag-head select')", 60_000);
+    await until("panel recargado", "document.readyState === 'complete' && !!document.querySelector('.pj-btn') && !!document.querySelector('.ag-head')", 60_000);
     await page.eval(HELPERS);
 
     await step("panel en el proyecto e2e con la cuenta simulada", async () => {
-      await until("proyecto", `document.querySelector('.ag-head select').value === ${JSON.stringify(PROJECT)}`);
+      await until("proyecto y rama en la barra", "document.querySelector('.pj-btn .pj-name')?.textContent === 'E2E' && document.querySelector('.pj-btn .branch')?.textContent === 'main'");
       await until("sin aviso de cuenta", "!document.querySelector('.ag-account')");
     });
 
@@ -212,7 +215,7 @@ async function main() {
         if (!document.querySelector('.tasks')) [...document.querySelectorAll('.row.link')].find((e) => e.textContent === 'Tareas').click();
         return true;
       })()`);
-      await until("panel de tareas", "!!document.querySelector('.tasks .ag-head select') && document.querySelector('.tasks .ag-head select').value === 'e2e'");
+      await until("panel de tareas", "!!document.querySelector('.tasks .ag-head')");
       await page.eval("__e2e.click('Tarea', document.querySelector('.tasks')), true");
       await until("formulario de tarea", "!!document.querySelector('.tk-form')");
       await page.eval(`(() => {
@@ -325,6 +328,57 @@ async function main() {
       await until("exportación en pausa", "document.querySelector('.tk-export')?.innerText.includes('en pausa')");
       if (readFileSync(roadmap, "utf8") !== "notas mías\n") throw new Error("pausar tocó el archivo");
     });
+    await step("registrar proyectos: duplicado, worktree, alta, cambio y baja", async () => {
+      const repo2 = join(tmp, "segundo");
+      mkdirSync(join(repo2, "src"), { recursive: true });
+      writeFileSync(join(repo2, "src", "a.txt"), "a\n");
+      git(repo2, "init", "-q", "-b", "trabajo");
+      git(repo2, "add", ".");
+      git(repo2, "-c", "user.name=e2e", "-c", "user.email=e2e@localhost", "commit", "-q", "-m", "base");
+      const add = async (path, name = "") => {
+        await page.eval("__e2e.openProjects(), true");
+        await until("menú de proyectos", "!!document.querySelector('.pj-menu')");
+        await page.eval("document.querySelector('.pj-add') || __e2e.click('Añadir proyecto…', document.querySelector('.pj-menu')), true");
+        await until("formulario de alta", "!!document.querySelector('.pj-add')");
+        await page.eval(`(() => {
+          const f = document.querySelector('.pj-add');
+          const [p, n] = f.querySelectorAll('input');
+          __e2e.type(p, ${JSON.stringify(path)});
+          __e2e.type(n, ${JSON.stringify(name)});
+          return true;
+        })()`);
+        await sleep(100);
+        await page.eval("__e2e.click('Añadir', document.querySelector('.pj-add')), true");
+      };
+      // El mismo repositorio por una subcarpeta y con otras mayúsculas: se rechaza.
+      mkdirSync(join(repo, "sub"), { recursive: true });
+      await add(join(repo, "sub").toUpperCase());
+      await until("duplicado rechazado", "document.querySelector('.pj-add .error')?.textContent.includes('ya está registrado como «E2E»')");
+      if (KEEP) await page.shot(join(tmp, "proyectos.png"));
+      // El worktree de un intento no es un proyecto.
+      await add(worktree);
+      await until("worktree rechazado", "document.querySelector('.pj-add .error')?.textContent.includes('worktree enlazado')");
+      // Alta desde una subcarpeta: se registra la raíz y queda elegido, con su rama.
+      await add(join(repo2, "src"), "Segundo");
+      await until("proyecto nuevo elegido", "document.querySelector('.pj-btn .pj-name')?.textContent === 'Segundo' && document.querySelector('.pj-btn .branch')?.textContent === 'trabajo'");
+      const list = await page.eval("window.__TAURI_INTERNALS__.invoke('projects_list')");
+      const added = list.find((p) => p.id === "segundo");
+      if (!added || added.root.toLowerCase() !== repo2.toLowerCase()) throw new Error("raíz registrada inesperada: " + JSON.stringify(added));
+      await until("paneles en el proyecto nuevo", "document.querySelector('.tasks .svc-empty')?.textContent.startsWith('Sin tareas') && !document.querySelector('.ag-attempt')");
+      // Volver a E2E: sus tareas y su intento cerrado siguen ahí.
+      await page.eval("__e2e.openProjects(), true");
+      await until("menú de proyectos", "!!document.querySelector('.pj-menu [role=menuitemradio]')");
+      await page.eval("[...document.querySelectorAll('.pj-menu [role=menuitemradio]')].find((b) => b.textContent.startsWith('E2E')).click(), true");
+      await until("de vuelta en E2E", `document.querySelector('.pj-btn .pj-name')?.textContent === 'E2E' && __e2e.taskState(${JSON.stringify(TASK)}) === 'Cerrada'`);
+      // Quitar el segundo: deja de estar en la lista y su carpeta sigue en disco.
+      await page.eval("window.confirm = () => true, __e2e.openProjects(), true");
+      await until("menú de proyectos", "!!__e2e.btn('Quitar Segundo')");
+      await page.eval("__e2e.click('Quitar Segundo'), true");
+      await until("proyecto quitado", "![...document.querySelectorAll('.pj-menu [role=menuitemradio]')].some((b) => b.textContent.startsWith('Segundo'))");
+      if (!existsSync(join(repo2, "src", "a.txt"))) throw new Error("quitar el proyecto borró archivos");
+      await page.eval("document.querySelector('.pj-btn').click(), true");
+    });
+
     if (KEEP) await page.shot(join(tmp, "final.png"));
   } catch (e) {
     failed = e;
@@ -369,7 +423,7 @@ async function main() {
     console.error(`\nFALLÓ: ${failed.message}\nCaptura: ${join(tmp, "fallo.png")}\nRegistro de la app: ${appLog}`);
     process.exit(1);
   }
-  log("PASÓ: tarea creada, intento desde la tarea, aprobación, diff, check vigente, intento y tarea cerrados, roadmap exportado y conflicto respetado.");
+  log("PASÓ: proyectos registrados sin duplicados, tarea creada, intento desde la tarea, aprobación, diff, check vigente, intento y tarea cerrados, roadmap exportado y conflicto respetado.");
 }
 
 main().catch((e) => {

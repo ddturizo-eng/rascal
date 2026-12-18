@@ -197,10 +197,7 @@ fn project_set_claude(app: AppHandle, project: String, options: rascal_core::ada
 /// Cambia (o quita, con `None`) una clave de un proyecto en `projects.json`, sin tocar el resto
 /// del archivo. Escribe en un temporal y lo renombra.
 fn set_project_key(app: &AppHandle, project: &str, key: &str, value: Option<serde_json::Value>) -> Result<(), String> {
-    load_projects(app)?;
-    let path = data_dir(app)?.join("projects.json");
-    let raw = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let mut doc: serde_json::Value = serde_json::from_str(&raw).map_err(|e| format!("{}: {e}", path.display()))?;
+    let (path, mut doc) = read_projects_doc(app)?;
     let entry = doc
         .as_array_mut()
         .and_then(|list| list.iter_mut().find(|p| p.get("id").and_then(|v| v.as_str()) == Some(project)))
@@ -210,9 +207,87 @@ fn set_project_key(app: &AppHandle, project: &str, key: &str, value: Option<serd
         Some(v) => entry.insert(key.into(), v),
         None => entry.remove(key),
     };
+    write_projects_doc(&path, &doc)
+}
+
+/// Lee `projects.json` como JSON genérico, para editarlo sin perder claves que Rascal no conoce.
+fn read_projects_doc(app: &AppHandle) -> Result<(PathBuf, serde_json::Value), String> {
+    load_projects(app)?;
+    let path = data_dir(app)?.join("projects.json");
+    let raw = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let doc = serde_json::from_str(&raw).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok((path, doc))
+}
+
+/// Escribe en un temporal y lo renombra: una caída no deja el archivo a medias.
+fn write_projects_doc(path: &Path, doc: &serde_json::Value) -> Result<(), String> {
     let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, serde_json::to_string_pretty(&doc).unwrap()).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, &path).map_err(|e| e.to_string())
+    std::fs::write(&tmp, serde_json::to_string_pretty(doc).unwrap()).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+}
+
+/// Registra un proyecto (SPEC-001). `path` puede ser cualquier carpeta del repositorio: se
+/// guarda su raíz. Rechaza carpetas que no son un checkout principal con commits y repos ya
+/// registrados por otra ruta. Sin nombre, usa el de la carpeta.
+#[tauri::command(async)]
+fn project_add(app: AppHandle, agents: State<'_, agent::Agents>, path: String, name: Option<String>) -> Result<Project, String> {
+    use rascal_core::project::{new_id, resolve_new, same_path};
+    let projects = load_projects(&app)?;
+    let existing: Vec<(String, PathBuf)> = projects.iter().map(|p| (p.name.clone(), PathBuf::from(&p.root))).collect();
+    let root = resolve_new(Path::new(path.trim()), &existing)?;
+    let name = name.map(|n| n.trim().to_string()).filter(|n| !n.is_empty()).unwrap_or_else(|| {
+        root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "Proyecto".into())
+    });
+    // Un id con intentos o tareas de otro repositorio (un proyecto quitado antes) no se reutiliza:
+    // sus datos aparecerían en el nuevo.
+    let store = agents.attempts().ok();
+    let taken = |id: &str| {
+        projects.iter().any(|p| p.id == id)
+            || store.as_ref().is_some_and(|s| {
+                let attempts = s.list(id).unwrap_or_default();
+                let foreign = attempts.iter().any(|a| !same_path(&a.repo, &root));
+                foreign || (attempts.is_empty() && !s.tasks(id).unwrap_or_default().is_empty())
+            })
+    };
+    let id = new_id(&name, taken);
+    let project = Project { id, name, root: root.to_string_lossy().into_owned(), shell: None, services: vec![], check: None, claude: None };
+    let (file, mut doc) = read_projects_doc(&app)?;
+    doc.as_array_mut().ok_or("projects.json no es una lista")?.push(serde_json::to_value(&project).map_err(|e| e.to_string())?);
+    write_projects_doc(&file, &doc)?;
+    Ok(project)
+}
+
+/// Quita un proyecto de la lista. No borra nada del disco: el repositorio, los worktrees, los
+/// intentos y las tareas quedan; al volver a registrarlo se recuperan. Solo sin sesión de
+/// agente ni servicios activos en el proyecto.
+#[tauri::command]
+fn project_remove(app: AppHandle, agents: State<'_, agent::Agents>, sup: State<'_, rascal_core::process::Supervisor>, id: String) -> Result<(), String> {
+    if agents.session_open(&id) {
+        return Err("cierra la sesión del agente de este proyecto antes de quitarlo".into());
+    }
+    let prefix = format!("{id}/");
+    if sup.list().iter().any(|r| r.key.starts_with(&prefix) && r.status.is_active()) {
+        return Err("detén los servicios de este proyecto antes de quitarlo".into());
+    }
+    let (file, mut doc) = read_projects_doc(&app)?;
+    let list = doc.as_array_mut().ok_or("projects.json no es una lista")?;
+    let before = list.len();
+    list.retain(|p| p.get("id").and_then(|v| v.as_str()) != Some(id.as_str()));
+    if list.len() == before {
+        return Err(format!("proyecto {id} no existe"));
+    }
+    write_projects_doc(&file, &doc)
+}
+
+/// Rama actual del checkout principal del proyecto, o el commit corto si no hay rama.
+#[tauri::command(async)]
+fn project_branch(app: AppHandle, id: String) -> Result<String, String> {
+    let root = agent::project_root(&app, &id)?;
+    let branch = rascal_core::git::git(&root, &["rev-parse", "--abbrev-ref", "HEAD"])?.trim().to_string();
+    if branch == "HEAD" {
+        return Ok(rascal_core::git::git(&root, &["rev-parse", "--short", "HEAD"])?.trim().to_string());
+    }
+    Ok(branch)
 }
 
 /// Raíz del repositorio en desarrollo (`src-tauri/..`).
@@ -291,6 +366,8 @@ fn window_vibrancy(app: AppHandle) -> String {
 
 pub fn run() {
     let app = tauri::Builder::default()
+        // Selector de carpeta para registrar proyectos.
+        .plugin(tauri_plugin_dialog::init())
         .manage(PtyManager::new())
         .manage(Scrollback::default())
         .manage(rascal_core::process::Supervisor::new())
@@ -313,6 +390,9 @@ pub fn run() {
             pty_close,
             projects_list,
             project_set_claude,
+            project_add,
+            project_remove,
+            project_branch,
             checks::project_set_check,
             wallpaper_set,
             wallpaper_get,

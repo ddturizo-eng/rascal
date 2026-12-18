@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Play, Square } from "lucide-react";
-import { listProjects, type Project } from "../projects";
+import { useProjectList } from "../projects";
 import { isActive, serviceKey, statusLabel, useServices, type Status } from "./store";
 
 function dotClass(s: Status | undefined) {
@@ -27,7 +27,7 @@ function time(ts: number) {
 }
 
 export function ServicesPanel() {
-  const [projects, setProjects] = useState<Project[]>([]);
+  const projects = useProjectList();
   const [selected, setSelected] = useState<string | null>(null);
   const runs = useServices((s) => s.runs);
   const start = useServices((s) => s.start);
@@ -36,12 +36,9 @@ export function ServicesPanel() {
   const stick = useRef(true);
 
   useEffect(() => {
-    void listProjects().then((ps) => {
-      setProjects(ps);
-      const first = ps.flatMap((p) => p.services.map((s) => serviceKey(p.id, s.name)))[0];
-      setSelected((cur) => cur ?? first ?? null);
-    });
-  }, []);
+    const first = projects.flatMap((p) => p.services.map((s) => serviceKey(p.id, s.name)))[0];
+    setSelected((cur) => cur ?? first ?? null);
+  }, [projects]);
 
   const run = selected ? runs[selected] : undefined;
   const lines = run?.logs ?? [];

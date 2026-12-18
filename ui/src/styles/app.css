@@ -145,7 +145,7 @@ html[data-bg="image"] .dockview-theme-rascal .dv-groupview {
 .tb-btn.icon { width: 26px; padding: 0; justify-content: center; }
 .tb-btn.on { color: var(--s-text-primary); background: var(--c-tab-bg-active); }
 .menu-wrap { position: relative; }
-.menu { position: absolute; right: 0; top: calc(100% + 6px); z-index: 50; min-width: 240px; max-width: 360px; padding: 4px; border-radius: 10px; background: var(--c-tab-bg-active); box-shadow: var(--s-highlight-top), 0 12px 32px rgba(0, 0, 0, 0.45); display: flex; flex-direction: column; gap: 2px; }
+.menu { position: absolute; right: 0; top: calc(100% + 6px); z-index: 50; min-width: 240px; max-width: 360px; padding: 4px; border-radius: 10px; background: var(--c-overlay-bg); -webkit-backdrop-filter: var(--c-overlay-blur); backdrop-filter: var(--c-overlay-blur); border: 1px solid var(--c-overlay-border); box-shadow: var(--c-overlay-shadow); display: flex; flex-direction: column; gap: 2px; }
 .menu button { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 6px 10px; border: 0; border-radius: 6px; background: transparent; color: var(--s-text-primary); font: var(--s-type-body-strong); text-align: left; cursor: pointer; }
 .menu button:hover, .menu button:focus-visible { outline: none; background: var(--s-fill-hover); }
 .menu .hint { font: var(--s-type-meta); color: var(--s-text-tertiary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
@@ -328,3 +328,24 @@ html:not([data-bg="mica"]) .titlebar .status { display: none; }
 .tk-attempts { display: flex; flex-wrap: wrap; gap: 4px 10px; font: var(--s-type-meta); color: var(--s-text-tertiary); }
 .tk-attempt code { font: var(--s-type-code); color: var(--s-text-secondary); }
 .tk-actions { display: flex; gap: 6px; }
+.pj-btn { display: flex; align-items: center; gap: 8px; height: 28px; padding: 0 8px; border: 0; border-radius: 8px; background: transparent; color: var(--s-text-primary); font: var(--s-type-body-strong); cursor: pointer; max-width: 360px; }
+.pj-btn:hover, .pj-btn[aria-expanded="true"] { background: var(--s-fill-hover); }
+.pj-btn:focus-visible { outline: none; box-shadow: var(--s-focus-ring); }
+.pj-btn svg { flex: none; color: var(--s-text-tertiary); }
+.pj-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pj-btn .branch { font: var(--s-type-code); color: var(--s-text-secondary); padding: 1px 6px; border-radius: var(--c-kbd-radius); background: var(--s-fill-hover); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 160px; }
+.menu.pj-menu { left: 0; right: auto; min-width: 320px; max-width: 420px; }
+.pj-item { display: flex; align-items: stretch; gap: 2px; }
+.pj-item > button:first-child { flex: 1; min-width: 0; }
+.pj-item-name { display: inline-flex; align-items: center; gap: 6px; }
+.pj-item-name svg { color: var(--s-accent); }
+.menu .pj-remove { flex: none; align-items: center; justify-content: center; width: 28px; padding: 0; color: var(--s-text-tertiary); opacity: 0; }
+.pj-item:hover .pj-remove, .menu .pj-remove:focus-visible { opacity: 1; }
+.menu .pj-remove:hover { color: #ff8f87; }
+.pj-add { display: flex; flex-direction: column; gap: 6px; padding: 6px; }
+.pj-add-row { display: flex; align-items: center; gap: 6px; }
+.pj-add-row .spacer { flex: 1; }
+.pj-add input { flex: 1; min-width: 0; height: 28px; padding: 0 8px; border: 1px solid var(--s-border-subtle); border-radius: 8px; background: var(--c-terminal-bg); color: var(--s-text-primary); font: var(--s-type-body); user-select: text; }
+.pj-add input:focus-visible { outline: none; box-shadow: var(--s-focus-ring); }
+.pj-add-hint { font: var(--s-type-meta); color: var(--s-text-tertiary); }
+.menu .pj-add .tb-btn { flex-direction: row; align-items: center; }

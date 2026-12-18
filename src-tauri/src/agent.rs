@@ -149,6 +149,11 @@ impl Agents {
         self.update(project, |s| set_attempt(s, attempt));
     }
 
+    /// Hay una sesión de agente abierta (o abriéndose o cerrándose) en el proyecto.
+    pub(crate) fn session_open(&self, project: &str) -> bool {
+        self.sessions.lock().unwrap().get(project).is_some_and(|s| s.server.is_some() || matches!(s.view.state, AgentState::Starting | AgentState::Stopping))
+    }
+
     /// Id del intento que muestra el panel del proyecto.
     pub(crate) fn shown_attempt(&self, project: &str) -> Option<i64> {
         self.sessions.lock().unwrap().get(project).and_then(|s| s.view.attempt.as_ref().map(|a| a.id))

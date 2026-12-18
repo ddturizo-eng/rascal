@@ -11,7 +11,8 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { Plus, RotateCcw } from "lucide-react";
 import { TerminalPanel } from "./terminal/TerminalPanel";
 import { destroySession, pruneSessions, type TermParams } from "./terminal/registry";
-import { listProjects, type Project } from "./projects";
+import { useProjectList, type Project } from "./projects";
+import { ProjectSwitcher } from "./ProjectSwitcher";
 import { AppearanceMenu } from "./appearance";
 import { ServicesPanel } from "./services/ServicesPanel";
 import { AgentPanel } from "./agent/AgentPanel";
@@ -115,11 +116,10 @@ function savedTerminalIds(): Set<string> {
 
 function NewTerminalMenu({ onPick }: { onPick: (p: Project | null) => void }) {
   const [open, setOpen] = useState(false);
-  const [projects, setProjects] = useState<Project[]>([]);
+  const projects = useProjectList();
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!open) return;
-    void listProjects().then(setProjects);
     const close = (e: MouseEvent) => {
       if (!ref.current?.contains(e.target as Node)) setOpen(false);
     };
@@ -294,11 +294,7 @@ export function App() {
     <div className="app">
       <header className="titlebar">
         <div className="appicon">R</div>
-        <div className="crumbs">
-          <span>rascal</span>
-          <span className="sep">/</span>
-          <span className="branch">main</span>
-        </div>
+        <ProjectSwitcher />
         <div className="seg" role="group" aria-label="Actividad">
           {ACTIVITIES.map((a, i) => (
             <button key={a.id} aria-pressed={activity === a.id} title={`Ctrl+${i + 1}`} onClick={() => switchTo(a.id)}>

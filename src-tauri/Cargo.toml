@@ -17,6 +17,7 @@ rascal-core = { path = "../crates/rascal-core" }
 tauri = { version = "2", features = [] }
 serde.workspace = true
 serde_json.workspace = true
+tauri-plugin-dialog = "=2.8.0"
 
 [target.'cfg(windows)'.dependencies]
 window-vibrancy = "0.8"

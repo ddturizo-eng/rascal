@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { Pencil, Plus, Sparkles } from "lucide-react";
-import { listProjects, useCurrentProject, type Project } from "../projects";
+import { useCurrentProject } from "../projects";
 import { agentLabel, useAgents, type AgentKind, type Attempt } from "../agent/store";
 import { ATTEMPT_STATE } from "../agent/AgentPanel";
 import { openPanel } from "../panels";
@@ -151,9 +151,7 @@ function ExportBar({ status, onAction }: { status: ExportStatus; onAction: (acti
 }
 
 export function TasksPanel() {
-  const [projects, setProjects] = useState<Project[]>([]);
   const project = useCurrentProject((s) => s.id);
-  const setProject = useCurrentProject((s) => s.set);
   const [board, setBoard] = useState<TaskBoard | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
@@ -161,14 +159,6 @@ export function TasksPanel() {
   const [open, setOpen] = useState<number | null>(null);
   const start = useAgents((s) => s.start);
   const agentError = useAgents((s) => (project ? s.errors[project] : undefined));
-
-  useEffect(() => {
-    void listProjects().then((ps) => {
-      setProjects(ps);
-      const cur = useCurrentProject.getState().id;
-      if (!(cur && ps.some((p) => p.id === cur)) && ps[0]) setProject(ps[0].id);
-    });
-  }, [setProject]);
 
   const projectRef = useRef(project);
   projectRef.current = project;
@@ -214,13 +204,6 @@ export function TasksPanel() {
   return (
     <div className="tasks">
       <div className="ag-head">
-        <select value={project ?? ""} onChange={(e) => setProject(e.target.value)} aria-label="Proyecto">
-          {projects.map((p) => (
-            <option key={p.id} value={p.id}>
-              {p.name}
-            </option>
-          ))}
-        </select>
         <span className="ag-provider">{tasks.length ? `${tasks.length} tarea${tasks.length === 1 ? "" : "s"}` : ""}</span>
         <span className="spacer" />
         <button className="tb-btn" onClick={() => setCreating((v) => !v)} disabled={!project}>

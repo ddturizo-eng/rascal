@@ -12,6 +12,7 @@ pub mod check;
 pub mod git;
 pub mod contained;
 pub mod process;
+pub mod project;
 pub mod pty;
 pub mod shell;
 pub mod task;
