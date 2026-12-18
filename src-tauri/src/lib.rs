@@ -11,6 +11,7 @@ use tauri::{AppHandle, Manager, RunEvent, State};
 mod agent;
 mod checks;
 mod services;
+mod tasks;
 
 #[derive(Clone, Serialize)]
 struct ExitEvent {
@@ -299,6 +300,7 @@ pub fn run() {
             // Registro de intentos y procesos de agentes que una ejecución anterior no confirmó como detenidos.
             let handle = app.handle().clone();
             std::thread::spawn(move || agent::init(&handle));
+            tasks::start_export_loop(app.handle().clone());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -336,6 +338,10 @@ pub fn run() {
             checks::check_run,
             checks::check_cancel,
             checks::attempt_close,
+            tasks::tasks_list,
+            tasks::task_create,
+            tasks::task_update,
+            tasks::tasks_export,
             window_vibrancy
         ])
         .build(tauri::generate_context!())

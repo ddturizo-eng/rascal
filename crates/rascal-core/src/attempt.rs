@@ -72,7 +72,7 @@ impl AttemptState {
         }
     }
 
-    fn parse(s: &str) -> AttemptState {
+    pub(crate) fn parse(s: &str) -> AttemptState {
         match s {
             "creating" => AttemptState::Creating,
             "ready" => AttemptState::Ready,
@@ -182,6 +182,28 @@ const SCHEMA: &[&str] = &[
         files TEXT NOT NULL,
         approved_at INTEGER NOT NULL
     );",
+    // v3: tareas y exportación del roadmap en Markdown (SPEC-001). Un intento pertenece a la
+    // tarea cuya clave coincide con `attempts.task` en el mismo proyecto.
+    "CREATE TABLE tasks (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        project TEXT NOT NULL,
+        key TEXT NOT NULL,
+        title TEXT NOT NULL,
+        acceptance TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        UNIQUE (project, key)
+    );
+    CREATE INDEX attempts_task ON attempts(project, task);
+    CREATE TABLE task_exports (
+        project TEXT PRIMARY KEY,
+        path TEXT NOT NULL,
+        state TEXT NOT NULL,
+        last_hash TEXT,
+        pending_hash TEXT,
+        error TEXT,
+        updated_at INTEGER NOT NULL
+    );",
 ];
 
 pub struct Attempts {
@@ -190,6 +212,8 @@ pub struct Attempts {
     ledgers: PathBuf,
     /// Carpeta raíz de los worktrees: `<raíz>/<proyecto>/<nombre>`.
     worktrees: PathBuf,
+    /// Serializa las exportaciones del roadmap (SPEC-001, [`crate::task`]).
+    pub(crate) export_lock: Mutex<()>,
 }
 
 fn slug(s: &str) -> String {
@@ -256,7 +280,7 @@ impl Attempts {
             tx.pragma_update(None, "user_version", (i + 1) as i64).map_err(db_err)?;
             tx.commit().map_err(db_err)?;
         }
-        Ok(Attempts { conn: Mutex::new(conn), ledgers: ledgers.into(), worktrees: worktrees.into() })
+        Ok(Attempts { conn: Mutex::new(conn), ledgers: ledgers.into(), worktrees: worktrees.into(), export_lock: Mutex::new(()) })
     }
 
     pub fn ledger_path(&self, id: i64) -> PathBuf {
@@ -319,6 +343,9 @@ impl Attempts {
         let root = git::repo_root(&new.repo)?;
         let base_ref = if new.base_ref.trim().is_empty() { "HEAD".to_string() } else { new.base_ref.trim().to_string() };
         let base_commit = git::resolve_commit(&root, &base_ref)?;
+        if let Some(task) = new.task.as_deref() {
+            self.guard_new_attempt(&new.project, task)?;
+        }
         let prefix = slug(new.task.as_deref().unwrap_or("intento"));
         let id = {
             let mut conn = self.conn.lock().unwrap();

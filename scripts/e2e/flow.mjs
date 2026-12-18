@@ -1,11 +1,13 @@
-// Prueba de extremo a extremo de SPEC-004 en la app real, con proveedor simulado.
+// Prueba de extremo a extremo de SPEC-001 y SPEC-004 en la app real, con proveedor simulado.
 //
-//   pnpm e2e            (añade --keep para conservar la carpeta temporal)
+//   pnpm e2e            (añade --keep para conservar la carpeta temporal y una captura final)
 //
 // Lanza `pnpm tauri dev` con datos, worktrees y CLI de Claude aislados (RASCAL_DATA_DIR,
 // RASCAL_WORKTREES, RASCAL_CLAUDE → scripts/e2e/fake-claude.cmd) y lo maneja por CDP desde
-// la interfaz: crea el intento, pide el cambio, aprueba el permiso, revisa el diff, ejecuta
-// el check, aprueba y cierra, y comprueba que el intento queda cerrado. No usa red ni cuentas
+// la interfaz: crea una tarea, empieza un intento desde ella, pide el cambio, aprueba el
+// permiso, revisa el diff, ejecuta el check, aprueba y cierra, y comprueba que el intento y la
+// tarea quedan cerrados y que el roadmap exportado lo refleja; al final, un roadmap editado fuera
+// queda en conflicto y bloquea agentes hasta pausar la exportación. No usa red ni cuentas
 // y no toca los datos del usuario, salvo dos claves de localStorage del webview que restaura.
 import { spawn, execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -23,6 +25,7 @@ const KEEP = process.argv.includes("--keep");
 const BUILD_TIMEOUT = 15 * 60_000;
 const STEP_TIMEOUT = 60_000;
 const CONTENT = "hola desde el agente simulado\n";
+const TASK = "E2E-1";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const t0 = Date.now();
@@ -101,6 +104,8 @@ window.__e2e = {
   state: () => document.querySelector(".ag-state")?.textContent ?? "",
   badge: () => document.querySelector(".ag-check-badge")?.textContent ?? "",
   rows: () => [...document.querySelectorAll(".ag-list > *")].map((e) => e.innerText.replace(/\\s+/g, " ").trim()),
+  task: (key) => [...document.querySelectorAll(".tk-item")].find((e) => e.querySelector(".tk-row code")?.textContent === key),
+  taskState: (key) => window.__e2e.task(key)?.querySelector(".tk-state")?.textContent ?? "",
 };
 true`;
 
@@ -192,18 +197,44 @@ async function main() {
       await until("sin aviso de cuenta", "!document.querySelector('.ag-account')");
     });
 
-    await step("crear intento con Claude", async () => {
-      await page.eval("__e2e.click('Nuevo intento'), true");
-      await until("formulario", "!!document.querySelector('.ag-new')");
+    const roadmap = join(repo, "docs", "rascal-tasks.md");
+    const roadmapHas = async (text) => {
+      const end = Date.now() + 15_000;
+      while (Date.now() < end) {
+        if (existsSync(roadmap) && readFileSync(roadmap, "utf8").includes(text)) return;
+        await sleep(250);
+      }
+      throw new Error(`${roadmap} no contiene ${JSON.stringify(text)}: ${existsSync(roadmap) ? readFileSync(roadmap, "utf8") : "(no existe)"}`);
+    };
+
+    await step("crear una tarea con criterio de aceptación", async () => {
       await page.eval(`(() => {
-        const f = document.querySelector('.ag-new');
-        if (f.querySelector('select').value !== 'claude') throw new Error('el agente por defecto no es Claude');
-        __e2e.type(f.querySelector('input'), 'E2E');
+        if (!document.querySelector('.tasks')) [...document.querySelectorAll('.row.link')].find((e) => e.textContent === 'Tareas').click();
+        return true;
+      })()`);
+      await until("panel de tareas", "!!document.querySelector('.tasks .ag-head select') && document.querySelector('.tasks .ag-head select').value === 'e2e'");
+      await page.eval("__e2e.click('Tarea', document.querySelector('.tasks')), true");
+      await until("formulario de tarea", "!!document.querySelector('.tk-form')");
+      await page.eval(`(() => {
+        const f = document.querySelector('.tk-form');
+        __e2e.type(f.querySelector('input'), 'Crear saludo');
+        __e2e.type(f.querySelector('textarea'), 'saludo.txt existe y el check pasa');
         return true;
       })()`);
       await sleep(100);
-      await page.eval("__e2e.click('Crear y abrir', document.querySelector('.ag-new')), true");
+      await page.eval("__e2e.click('Crear', document.querySelector('.tk-form')), true");
+      await until("tarea pendiente", `__e2e.taskState(${JSON.stringify(TASK)}) === 'Pendiente'`);
+      await roadmapHas(`| ${TASK} | Crear saludo | Pendiente |`);
+    });
+
+    await step("empezar un intento desde la tarea, con Claude", async () => {
+      await page.eval(`__e2e.task(${JSON.stringify(TASK)}).querySelector('.tk-row').click(), true`);
+      await until("detalle", `!!__e2e.btn('Empezar', __e2e.task(${JSON.stringify(TASK)}))`);
+      await page.eval(`__e2e.click('Empezar', __e2e.task(${JSON.stringify(TASK)})), true`);
       await until("sesión lista", "__e2e.state() === 'Lista' && document.querySelector('.ag-provider').textContent === 'Claude'");
+      await until("intento de la tarea", `(async () => (await window.__TAURI_INTERNALS__.invoke('attempt_list', { project: 'e2e' }))[0]?.name === '${TASK}-1')()`);
+      await until("tarea en ejecución", `__e2e.taskState(${JSON.stringify(TASK)}) === 'En ejecución'`);
+      await roadmapHas(`| ${TASK} | Crear saludo | En ejecución |`);
     });
 
     await step("control: sin el cambio, el check falla", async () => {
@@ -264,6 +295,37 @@ async function main() {
       if (a.state !== "closed") throw new Error("estado en el registro: " + a.state);
       await until("sin Reanudar ni Abrir sesión", "!__e2e.btn('Reanudar') && !__e2e.btn('Abrir sesión') && !__e2e.btn('Ejecutar check')");
     });
+
+    await step("tarea cerrada y roadmap al día", async () => {
+      await until("tarea cerrada", `__e2e.taskState(${JSON.stringify(TASK)}) === 'Cerrada'`);
+      await until("cerrada con el intento", `__e2e.task(${JSON.stringify(TASK)}).innerText.includes('Cerrada con el intento ${TASK}-1')`);
+      await roadmapHas(`| ${TASK} | Crear saludo | Cerrada |`);
+      if (await page.eval(`!!__e2e.btn('Nuevo intento', __e2e.task(${JSON.stringify(TASK)}))`)) throw new Error("una tarea cerrada ofrece otro intento");
+    });
+
+    await step("roadmap editado fuera: conflicto, agentes bloqueados, pausa", async () => {
+      writeFileSync(roadmap, "notas mías\n");
+      await page.eval("__e2e.click('Tarea', document.querySelector('.tasks')), true");
+      await until("formulario de tarea", "!!document.querySelector('.tk-form')");
+      await page.eval(`(() => {
+        const f = document.querySelector('.tk-form');
+        __e2e.type(f.querySelector('input'), 'Otra');
+        __e2e.type(f.querySelector('textarea'), 'algo comprobable');
+        return true;
+      })()`);
+      await sleep(100);
+      await page.eval("__e2e.click('Crear', document.querySelector('.tk-form')), true");
+      await until("exportación en conflicto", "document.querySelector('.tk-export')?.innerText.includes('en conflicto')");
+      if (readFileSync(roadmap, "utf8") !== "notas mías\n") throw new Error("se sobrescribió un roadmap editado fuera");
+      const err = await page.eval(
+        "window.__TAURI_INTERNALS__.invoke('agent_start', { project: 'e2e', mode: 'newAttempt', attempt: null, agent: 'claude', task: 'E2E-2', base: null }).then(() => 'abrió', (e) => String(e))",
+      );
+      if (!err.includes("conflicto")) throw new Error("con el roadmap en conflicto se abrió un agente: " + err);
+      await page.eval("__e2e.click('Pausar exportación'), true");
+      await until("exportación en pausa", "document.querySelector('.tk-export')?.innerText.includes('en pausa')");
+      if (readFileSync(roadmap, "utf8") !== "notas mías\n") throw new Error("pausar tocó el archivo");
+    });
+    if (KEEP) await page.shot(join(tmp, "final.png"));
   } catch (e) {
     failed = e;
     if (page) await page.shot(join(tmp, "fallo.png")).catch(() => {});
@@ -307,7 +369,7 @@ async function main() {
     console.error(`\nFALLÓ: ${failed.message}\nCaptura: ${join(tmp, "fallo.png")}\nRegistro de la app: ${appLog}`);
     process.exit(1);
   }
-  log("PASÓ: intento creado, aprobación resuelta, diff revisado, check vigente, intento cerrado.");
+  log("PASÓ: tarea creada, intento desde la tarea, aprobación, diff, check vigente, intento y tarea cerrados, roadmap exportado y conflicto respetado.");
 }
 
 main().catch((e) => {

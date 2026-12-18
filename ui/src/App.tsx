@@ -15,6 +15,8 @@ import { listProjects, type Project } from "./projects";
 import { AppearanceMenu } from "./appearance";
 import { ServicesPanel } from "./services/ServicesPanel";
 import { AgentPanel } from "./agent/AgentPanel";
+import { TasksPanel } from "./tasks/TasksPanel";
+import { openPanel, setOpenPanel } from "./panels";
 
 type Activity = "build" | "review" | "design";
 const ACTIVITIES: { id: Activity; label: string }[] = [
@@ -43,14 +45,11 @@ function Placeholder({ title, hint }: { title: string; hint: string }) {
   );
 }
 
-/** La navegación abre o enfoca paneles; se fija desde App cuando dockview está listo. */
-let openPanel: (id: string) => void = () => {};
-
 function NavPanel() {
   return (
     <div className="pane">
       <div className="row">Inbox<span className="n">0</span></div>
-      <div className="row sel">Tareas<span className="n">—</span></div>
+      <div className="row link" onClick={() => openPanel("tasks")}>Tareas</div>
       <div className="row link" onClick={() => openPanel("session")}>Agentes</div>
       <div className="row link" onClick={() => openPanel("services")}>Servicios</div>
       <div className="row">Archivos</div>
@@ -69,6 +68,7 @@ const components: Record<string, React.FunctionComponent<IDockviewPanelProps>> =
   terminal: TerminalPanel,
   services: ServicesPanel,
   session: AgentPanel,
+  tasks: TasksPanel,
   detail: () => <Placeholder title="Detalle de tarea" hint="Propiedades, checks y criterios." />,
   diff: () => <Placeholder title="Diff" hint="Revisión de cambios del worktree." />,
   checks: () => <Placeholder title="Checks" hint="Resultados de QA ligados al commit." />,
@@ -76,11 +76,13 @@ const components: Record<string, React.FunctionComponent<IDockviewPanelProps>> =
   preview: () => <Placeholder title="Preview" hint="Panel embebido de la app en desarrollo." />,
 };
 
+const PANEL_TITLE: Record<string, string> = { services: "Servicios", session: "Sesión", tasks: "Tareas" };
+
 function buildDefault(api: DockviewApi, activity: Activity) {
   if (activity === "build") {
     api.addPanel({ id: "session", component: "session", title: "Sesión" });
     api.addPanel({ id: "nav", component: "nav", title: "Proyecto", position: { referencePanel: "session", direction: "left" }, initialWidth: 248 });
-    api.addPanel({ id: "detail", component: "detail", title: "Detalle", position: { referencePanel: "session", direction: "right" }, initialWidth: 288 });
+    api.addPanel({ id: "tasks", component: "tasks", title: "Tareas", position: { referencePanel: "session", direction: "right" }, initialWidth: 320 });
     api.addPanel({ id: "term-1", component: "terminal", title: "Terminal 1", position: { direction: "below" }, initialHeight: 260 });
     api.addPanel({ id: "term-2", component: "terminal", title: "Terminal 2", position: { referencePanel: "term-1", direction: "within" } });
     api.addPanel({ id: "services", component: "services", title: "Servicios", position: { referencePanel: "term-1", direction: "within" } });
@@ -227,7 +229,7 @@ export function App() {
   const onReady = useCallback(
     (event: DockviewReadyEvent) => {
       apiRef.current = event.api;
-      openPanel = (id) => {
+      setOpenPanel((id) => {
         const api = apiRef.current;
         if (!api) return;
         const existing = api.getPanel(id);
@@ -236,11 +238,11 @@ export function App() {
         api.addPanel({
           id,
           component: id,
-          title: id === "services" ? "Servicios" : id === "session" ? "Sesión" : id,
+          title: PANEL_TITLE[id] ?? id,
           position:
-            id === "session" || !sibling ? { direction: id === "session" ? "right" : "below" } : { referencePanel: sibling.id, direction: "within" },
+            id === "session" || id === "tasks" || !sibling ? { direction: id === "session" || id === "tasks" ? "right" : "below" } : { referencePanel: sibling.id, direction: "within" },
         });
-      };
+      });
       load(event.api, activityRef.current);
       event.api.onDidLayoutChange(save);
       event.api.onDidRemovePanel((panel) => {

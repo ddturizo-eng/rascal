@@ -507,6 +507,20 @@ impl Attempts {
         if latest != Some(check_id) {
             return Err("hay un check más reciente: cierra con el último".into());
         }
+        // Una tarea se cierra una sola vez, aunque tenga intentos en paralelo (SPEC-001).
+        if let Some(task) = a.task.as_deref() {
+            let other: bool = tx
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM tasks t JOIN attempts o ON o.project = t.project AND o.task = t.key
+                     WHERE t.project = ?1 AND t.key = ?2 AND o.state = 'closed' AND o.id != ?3)",
+                    params![a.project, task, id],
+                    |r| r.get(0),
+                )
+                .map_err(db_err)?;
+            if other {
+                return Err(format!("la tarea {task} ya se cerró con otro intento"));
+            }
+        }
         tx.execute(
             "INSERT INTO closures (attempt_id, check_id, fingerprint, diff, files, approved_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![id, check_id, review.fingerprint, review.diff, files, approved_at],
@@ -624,6 +638,29 @@ mod tests {
         let r2 = run(&store, a.id, &ok);
         assert!(store.close(a.id, r.id, &ok.definition_hash()).unwrap_err().contains("más reciente"));
         store.close(a.id, r2.id, &ok.definition_hash()).unwrap();
+    }
+
+    #[test]
+    fn a_task_closes_once_even_with_parallel_attempts() {
+        let (store, _) = setup("chk-task");
+        let t = store.create_task("demo", "Saludo", "a.txt cambia").unwrap();
+        let mk = || {
+            let a = store.create(NewAttempt { project: "demo".into(), repo: repo_of(&store, &t.key), task: Some(t.key.clone()), agent: "claude".into(), base_ref: String::new() }).unwrap();
+            fs::write(a.worktree.join("a.txt"), "cambio\n").unwrap();
+            a
+        };
+        let (a, b) = (mk(), mk());
+        let ok = spec("git", &["--version"]);
+        let (ra, rb) = (run(&store, a.id, &ok), run(&store, b.id, &ok));
+        store.close(a.id, ra.id, &ok.definition_hash()).unwrap();
+        assert!(store.close(b.id, rb.id, &ok.definition_hash()).unwrap_err().contains("otro intento"));
+        assert_eq!(store.get(b.id).unwrap().state, AttemptState::Ready, "la transacción se deshace");
+        assert_eq!(store.task(t.id).unwrap().state, crate::task::TaskState::Closed);
+    }
+
+    /// Repo del primer intento del proyecto `demo` (el de `setup`).
+    fn repo_of(store: &Attempts, _key: &str) -> std::path::PathBuf {
+        store.list("demo").unwrap().last().unwrap().repo.clone()
     }
 
     #[test]

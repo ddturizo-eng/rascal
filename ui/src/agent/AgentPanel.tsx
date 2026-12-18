@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { FileDiff, FilePen, GitBranch, Play, Plus, Power, SendHorizontal, ShieldAlert, SlidersHorizontal, Sparkles, Square, TerminalSquare, Wrench } from "lucide-react";
-import { CLAUDE_DEFAULTS, listProjects, setClaudeOptions, type ClaudeOptions, type Project } from "../projects";
+import { CLAUDE_DEFAULTS, listProjects, setClaudeOptions, useCurrentProject, type ClaudeOptions, type Project } from "../projects";
 import { CheckBar } from "./CheckBar";
 import {
   AGENT_LABEL,
@@ -21,7 +21,6 @@ import {
   type Review,
 } from "./store";
 
-const PROJECT_KEY = "rascal.agent.project";
 const AGENT_KEY = "rascal.agent.kind";
 // CodeMirror solo se carga al abrir el primer diff.
 const DiffViewer = lazy(() => import("./DiffViewer").then((m) => ({ default: m.DiffViewer })));
@@ -119,7 +118,7 @@ function ApprovalCard({ approval, agent, onDecide }: { approval: Approval; agent
   );
 }
 
-const ATTEMPT_STATE: Record<Attempt["state"], string> = {
+export const ATTEMPT_STATE: Record<Attempt["state"], string> = {
   creating: "creando",
   ready: "listo",
   active: "en uso",
@@ -409,13 +408,8 @@ function AccountBar({ account, error, onRecheck }: { account: Account | null; er
 
 export function AgentPanel() {
   const [projects, setProjects] = useState<Project[]>([]);
-  const [project, setProject] = useState<string | null>(() => {
-    try {
-      return localStorage.getItem(PROJECT_KEY);
-    } catch {
-      return null;
-    }
-  });
+  const project = useCurrentProject((s) => s.id);
+  const setProject = useCurrentProject((s) => s.set);
   const [draft, setDraft] = useState("");
   const session = useAgents((s) => (project ? s.sessions[project] : undefined));
   const error = useAgents((s) => (project ? s.errors[project] : undefined));
@@ -478,18 +472,12 @@ export function AgentPanel() {
   useEffect(() => {
     void listProjects().then((ps) => {
       setProjects(ps);
-      setProject((cur) => (cur && ps.some((p) => p.id === cur) ? cur : (ps[0]?.id ?? null)));
+      const cur = useCurrentProject.getState().id;
+      if (!(cur && ps.some((p) => p.id === cur)) && ps[0]) setProject(ps[0].id);
     });
   }, []);
 
-  const pick = (id: string) => {
-    setProject(id);
-    try {
-      localStorage.setItem(PROJECT_KEY, id);
-    } catch {
-      /* ignorar */
-    }
-  };
+  const pick = (id: string) => setProject(id);
 
   const state = session?.state;
   const items = session?.items ?? [];

@@ -373,7 +373,7 @@ impl NewOptions {
     }
 }
 
-fn project_root(app: &AppHandle, project: &str) -> Result<PathBuf, String> {
+pub(crate) fn project_root(app: &AppHandle, project: &str) -> Result<PathBuf, String> {
     let projects = crate::load_projects(app)?;
     Ok(PathBuf::from(&projects.iter().find(|p| p.id == project).ok_or_else(|| format!("proyecto {project} no existe"))?.root))
 }
@@ -398,6 +398,11 @@ fn open_session(app: &AppHandle, agents: &Agents, project: &str, mode: Mode, att
         agents.update(&project, |s| s.view.state = AgentState::Failed { error: error.clone() });
         Err(error)
     };
+    // Un roadmap exportado en conflicto pide una decisión antes de lanzar agentes (SPEC-001).
+    match store.export_blocker(&project) {
+        Ok(Some(reason)) | Err(reason) => return fail(reason),
+        Ok(None) => {}
+    }
 
     // 1. El intento: el pedido, el que muestra el panel, el último del proyecto, o uno nuevo.
     let usable = |a: &Attempt| !matches!(a.state, AttemptState::Failed | AttemptState::Creating | AttemptState::Closed);

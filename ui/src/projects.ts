@@ -1,4 +1,5 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
+import { create } from "zustand";
 
 /** Proyecto de `projects.json` en la carpeta de datos de la app. */
 export interface Project {
@@ -55,3 +56,24 @@ export function listProjects(): Promise<Project[]> {
 export async function defaultProject(): Promise<Project | undefined> {
   return (await listProjects())[0];
 }
+
+const CURRENT_KEY = "rascal.agent.project";
+
+/** Proyecto que muestran los paneles de agente y de tareas. Se recuerda entre aperturas. */
+export const useCurrentProject = create<{ id: string | null; set: (id: string) => void }>((set) => ({
+  id: (() => {
+    try {
+      return localStorage.getItem(CURRENT_KEY);
+    } catch {
+      return null;
+    }
+  })(),
+  set: (id) => {
+    set({ id });
+    try {
+      localStorage.setItem(CURRENT_KEY, id);
+    } catch {
+      /* ignorar */
+    }
+  },
+}));

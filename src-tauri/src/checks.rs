@@ -134,6 +134,9 @@ pub fn check_run(app: AppHandle, agents: State<'_, Agents>, checks: State<'_, Ch
     let id = shown(&agents, &project)?;
     let spec = project_check(&app, &project)?.ok_or("el proyecto no tiene un check configurado (campo `check` en projects.json)")?;
     let store = agents.attempts()?;
+    if let Some(reason) = store.export_blocker(&project)? {
+        return Err(reason);
+    }
     let cancel = {
         let mut running = checks.running.lock().unwrap();
         if running.contains_key(&id) {
