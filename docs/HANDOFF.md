@@ -60,6 +60,7 @@ Primero se cierra la **Fase 1 · MVP local usable** de [PRODUCT_BLUEPRINT §14](
 
 Dos pasadas hechas (ver `docs/design/CRITICA-01.md`): navegación útil, sin panel Detalle (migración de layouts guardados y reequilibrio de anchos una vez), Review = Sesión + Tareas, botones que no se cortan, rechazos sin estado «Error», vocabulario de estados alineado, rutas relativas, «Nuevo intento» igual en Sesión y Tareas, panel **Ajustes** (engranaje: avisos, shell y servicios del proyecto) y gris terciario a 50 % por contraste. Queda:
 
+- El logotipo (mapache) ya está en la barra, el icono de la app y el favicon (ver `docs/brand/DESIGN_DIRECTION.md`); falta un SVG limpio.
 - Design sigue con marcadores hasta el spike 6.
 - Variables de entorno de los servicios: se conservan, pero solo se editan en `projects.json`.
 - Contraste sobre fondos de imagen con paneles muy transparentes: depende de la imagen.

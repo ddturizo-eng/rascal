@@ -143,3 +143,16 @@ La prioridad es conseguir una experiencia visual distintiva, familiar para desar
 ## Referencia visual adjunta
 
 `refs/raycast-command-palette.webp`: paleta de comandos de Raycast compartida por el usuario. Rasgos que se toman: ventana oscura con luz ambiental desde arriba, fila seleccionada como relleno suave sin borde, títulos en blanco con subtítulo gris en la misma línea, tipo de acción alineado a la derecha, teclas en cápsulas finas y barra de acciones inferior con atajos.
+
+## Logotipo (2026-12-18)
+
+El usuario eligió el mapache de `logo.png` como logotipo de la app; deja de ser solo exploratorio. Sigue siendo raster: falta un vector limpio (SVG) antes de usarlo fuera de la app.
+
+| Uso | Archivo | Cómo se hizo |
+|---|---|---|
+| Isotipo en la barra superior | `ui/src/assets/rascal-mark.png` (160 px de alto) | Silueta crema (`#E8E2D9`) extraída de `logo.png` por luminancia, con alfa; sin caja, a 22 px. |
+| Isotipo para documentos | `docs/brand/logo-mark.png` (512 px) | Igual, más grande. |
+| Icono de la app (ventana, barra de tareas, avisos, instalador) | `src-tauri/icons/source.png` → `pnpm tauri icon src-tauri/icons/source.png` | Cuadrado redondeado propio (radio 20 %, `#0D0F14`) con el isotipo en la misma proporción y posición que el original; sin esquinas opacas. |
+| Favicon (vite y referencia Electron) | `ui/public/favicon.png` | Copia de `icons/64x64.png`. |
+
+`pnpm tauri icon` también genera iconos de Android e iOS; no se guardan porque la app es solo de escritorio.

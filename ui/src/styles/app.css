@@ -51,7 +51,8 @@ html[data-blur="off"] { --c-panel-blur: none; }
 
 /* ---------- Titlebar ---------- */
 .titlebar { height: var(--c-titlebar-h); flex: none; display: flex; align-items: center; gap: 10px; padding: 0 12px; }
-.appicon { width: var(--p-size-app-icon); height: var(--p-size-app-icon); border-radius: 6px; background: var(--s-accent); color: var(--s-text-on-accent); display: grid; place-items: center; font: 600 11px/1 var(--s-font-ui); }
+/* Isotipo (mapache) en crema sobre la barra: sin caja, a la altura del icono de app. */
+.appicon { height: var(--p-size-app-icon); width: auto; flex: none; display: block; padding: 0 2px; user-select: none; -webkit-user-drag: none; }
 .crumbs { display: flex; gap: 6px; align-items: center; font: var(--s-type-body-strong); }
 .crumbs .sep { color: var(--s-text-tertiary); }
 .crumbs .branch { font: var(--s-type-code); color: var(--s-text-secondary); padding: 1px 6px; border-radius: var(--c-kbd-radius); background: var(--s-fill-hover); }

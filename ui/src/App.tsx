@@ -19,6 +19,7 @@ import { AgentPanel } from "./agent/AgentPanel";
 import { TasksPanel } from "./tasks/TasksPanel";
 import { openPanel, setNewTerminal, setOpenPanel } from "./panels";
 import { NavPanel } from "./NavPanel";
+import mark from "./assets/rascal-mark.png";
 import { SettingsPanel } from "./settings/SettingsPanel";
 
 type Activity = "build" | "review" | "design";
@@ -339,7 +340,7 @@ export function App() {
   return (
     <div className="app">
       <header className="titlebar">
-        <div className="appicon">R</div>
+        <img className="appicon" src={mark} alt="Rascal" draggable={false} />
         <ProjectSwitcher />
         <div className="seg" role="group" aria-label="Actividad">
           {ACTIVITIES.map((a, i) => (
