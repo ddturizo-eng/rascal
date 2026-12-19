@@ -10,7 +10,8 @@
 // de la otra.
 import { createInterface } from "node:readline";
 import { writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { crc32, deflateSync } from "node:zlib";
 import { randomUUID } from "node:crypto";
 
 const argv = process.argv.slice(2);
@@ -91,6 +92,60 @@ async function longTurn() {
   result("Texto largo.");
 }
 
+/** PNG de 320×200 (cabecera naranja, cuerpo oscuro): lo que devolvería Read al leer una captura. */
+function pngB64() {
+  const w = 320, h = 200;
+  const raw = Buffer.alloc((w * 3 + 1) * h);
+  for (let y = 0; y < h; y++) {
+    raw[y * (w * 3 + 1)] = 0;
+    for (let x = 0; x < w; x++) {
+      const o = y * (w * 3 + 1) + 1 + x * 3;
+      const c = y < 50 ? [240, 90, 40] : [16, 16, 18];
+      raw[o] = c[0], raw[o + 1] = c[1], raw[o + 2] = c[2];
+    }
+  }
+  const chunk = (type, data) => {
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(data.length);
+    const td = Buffer.concat([Buffer.from(type), data]);
+    const crc = Buffer.alloc(4);
+    crc.writeUInt32BE(crc32(td));
+    return Buffer.concat([len, td, crc]);
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(w, 0), ihdr.writeUInt32BE(h, 4), (ihdr[8] = 8), (ihdr[9] = 2);
+  return Buffer.concat([Buffer.from("\x89PNG\r\n\x1a\n", "latin1"), chunk("IHDR", ihdr), chunk("IDAT", deflateSync(raw)), chunk("IEND", Buffer.alloc(0))]).toString("base64");
+}
+const PNG_B64 = pngB64();
+
+/** Turno a la manera de Claude: lista de tareas, una captura leída, dos ediciones, un comando
+ *  que tarda (con su descripción) y una pregunta final. */
+async function captureTurn() {
+  const todos = (s1, s2, s3) => [
+    { content: "Mirar la captura", status: s1, activeForm: "Mirando la captura" },
+    { content: "Ajustar los estilos", status: s2, activeForm: "Ajustando los estilos" },
+    { content: "Pasar las pruebas", status: s3, activeForm: "Pasando las pruebas" },
+  ];
+  const tool = (id, name, input, content) => {
+    send({ type: "assistant", message: { id: `m${id}${turn}`, content: [{ type: "tool_use", id: `${id}${turn}`, name, input }] } });
+    if (content !== undefined) send({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: `${id}${turn}`, content, is_error: false }] } });
+  };
+  tool("todo1", "TodoWrite", { todos: todos("in_progress", "pending", "pending") }, "ok");
+  send({ type: "assistant", message: { id: `mt1${turn}`, content: [{ type: "text", text: "Miro la captura antes de tocar nada." }] } });
+  tool("read", "Read", { file_path: join(dirname(FILE), "captura.png") }, [{ type: "image", source: { type: "base64", media_type: "image/png", data: PNG_B64 } }]);
+  tool("todo2", "TodoWrite", { todos: todos("completed", "in_progress", "pending") }, "ok");
+  tool("ed1", "Edit", { file_path: join(dirname(FILE), "ui", "app.css"), old_string: "a\nb", new_string: "a\nb\nc\nd" }, "ok");
+  tool("ed2", "Write", { file_path: join(dirname(FILE), "ui", "nuevo.ts"), content: "uno\ndos\ntres\n" }, "ok");
+  tool("todo3", "TodoWrite", { todos: todos("completed", "completed", "in_progress") }, "ok");
+  // Un comando que tarda: la línea viva dice lo que hace y cuánto lleva.
+  tool("cmd", "Bash", { command: "pnpm test", description: "Pasa las pruebas de la interfaz" });
+  await new Promise((r) => setTimeout(r, 2500));
+  send({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: `cmd${turn}`, content: "22 pruebas OK", is_error: false }] } });
+  tool("todo4", "TodoWrite", { todos: todos("completed", "completed", "completed") }, "ok");
+  send({ type: "assistant", message: { id: `mt2${turn}`, content: [{ type: "text", text: "Listo: ajusté los estilos y las pruebas pasan.\n\n¿Lo pruebas primero o lo mergeo ya?" }] } });
+  result("Listo.");
+}
+
 const result = (text, isError = false) =>
   send({
     type: "result",
@@ -143,6 +198,10 @@ rl.on("line", (line) => {
     send({ type: "system", subtype: "init", session_id: session, tools: ["Write", ...mcpTools.map((t) => `mcp__rascal__${t}`)], permissionMode: "default" });
     if (String(m.message?.content).trim() === "/largo") {
       void longTurn();
+      return;
+    }
+    if (String(m.message?.content).trim() === "/captura") {
+      void captureTurn();
       return;
     }
     if (String(m.message?.content).trim() === "/tareas") {

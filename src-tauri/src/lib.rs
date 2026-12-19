@@ -504,6 +504,7 @@ pub fn run() {
             tasks::task_mark,
             tasks::attempt_set_task,
             tasks::tasks_export,
+            agent::agent_image,
             design::design_open,
             design::design_bounds,
             design::design_nav,
