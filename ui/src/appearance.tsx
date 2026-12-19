@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ImageIcon } from "lucide-react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
+import { useDismiss } from "./useDismiss";
 
 /**
  * Fondo de la ventana y vidrio de los paneles.
@@ -103,14 +104,7 @@ export function AppearanceMenu() {
   const ref = useRef<HTMLDivElement>(null);
   const file = useRef<HTMLInputElement>(null);
 
-  useEffect(() => {
-    if (!open) return;
-    const close = (e: MouseEvent) => {
-      if (!ref.current?.contains(e.target as Node)) setOpen(false);
-    };
-    addEventListener("mousedown", close);
-    return () => removeEventListener("mousedown", close);
-  }, [open]);
+  useDismiss(open, () => setOpen(false), ref);
 
   const choose = (id: Background) => {
     if (id === "image" && !image) file.current?.click();

@@ -8,7 +8,8 @@ export default defineConfig({
   plugins: [react(), tailwindcss()],
   clearScreen: false,
   server: {
-    port: 1420,
+    // `RASCAL_DEV_PORT` solo lo usa la prueba e2e para correr junto a otro `pnpm tauri dev`.
+    port: Number((globalThis as { process?: { env: Record<string, string | undefined> } }).process?.env.RASCAL_DEV_PORT) || 1420,
     strictPort: true,
     host: "127.0.0.1",
     fs: { allow: [".."] },

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { Channel, invoke } from "@tauri-apps/api/core";
-import { CircleCheck, Lock, Pencil, Play, ScrollText, ShieldCheck, Square, GitMerge } from "lucide-react";
+import { ChevronDown, ChevronRight, CircleCheck, Lock, Pencil, Play, ScrollText, ShieldCheck, Square, GitMerge } from "lucide-react";
 import type { Attempt } from "./store";
 
 /** Espejo de `rascal_core::check::CheckRun`. */
@@ -229,7 +230,23 @@ function seconds(ms: number) {
  * Check obligatorio del intento (SPEC-004): ejecutarlo en el worktree, ver su salida y cerrar el
  * intento con aprobación humana cuando el último check pasó sobre los cambios actuales.
  */
-export function CheckBar({ project, attempt }: { project: string; attempt: Attempt }) {
+/**
+ * Check del intento. En la cabecera de Sesión es un chip con su estado (`chipHost`, por portal);
+ * desplegado, debajo, el comando, la salida y las acciones (ejecutar, aprobar, integrar).
+ */
+export function CheckBar({
+  project,
+  attempt,
+  chipHost,
+  open,
+  onToggle,
+}: {
+  project: string;
+  attempt: Attempt;
+  chipHost: HTMLElement | null;
+  open: boolean;
+  onToggle: () => void;
+}) {
   const [info, setInfo] = useState<CheckInfo | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [live, setLive] = useState<string | null>(null);
@@ -388,15 +405,28 @@ export function CheckBar({ project, attempt }: { project: string; attempt: Attem
         : (last.note ?? (last.exitCode != null ? `Código ${last.exitCode}.` : null))
       : null;
 
+  const chip = (
+    <button
+      type="button"
+      className={`ag-chip ag-check-chip ${open ? "on" : ""}`}
+      aria-expanded={open}
+      aria-label={`Check: ${badge.text}`}
+      onClick={onToggle}
+      title={`Check: ${badge.text}${badge.title ? ` · ${badge.title}` : ""}\n${open ? "Ocultar el check" : "Ver el check: comando, salida y acciones"}`}
+    >
+      <ShieldCheck size={12} />
+      <span className={`ag-check-badge ${badge.cls}`}>{badge.text}</span>
+      {open ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+    </button>
+  );
+
   return (
+    <>
+    {chipHost && createPortal(chip, chipHost)}
+    {open && (
     <div className="ag-check">
       <div className="ag-attempt-row">
-        <ShieldCheck size={12} />
-        <span>Check</span>
-        {configured ? <code title={`Límite ${configured.timeoutSecs} s`}>{configured.command}</code> : null}
-        <span className={`ag-check-badge ${badge.cls}`} title={badge.title}>
-          {badge.text}
-        </span>
+        {configured ? <code title={`Límite ${configured.timeoutSecs} s`}>{configured.command}</code> : <span className="ag-attempt-base">Sin check configurado</span>}
         {last && !running && last.durationMs != null && (
           <span className="ag-attempt-base">
             #{last.id} · {seconds(last.durationMs)}
@@ -491,5 +521,7 @@ export function CheckBar({ project, attempt }: { project: string; attempt: Attem
         </pre>
       )}
     </div>
+    )}
+    </>
   );
 }

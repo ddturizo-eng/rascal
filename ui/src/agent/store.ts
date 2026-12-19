@@ -1,5 +1,7 @@
 import { create } from "zustand";
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
+import { reloadProjects, type ClaudeMode } from "../projects";
+import type { ModelChoice } from "./models";
 
 /** Espejo de `agent::AgentState` (serde, etiqueta `state`). */
 export type AgentState =
@@ -13,6 +15,13 @@ export type AgentState =
   | { state: "blocked"; reason: string };
 
 export type AgentKind = "codex" | "claude";
+
+/** Pedido de trabajar una tarea, de Tareas al compositor. `fresh`: en un intento nuevo. */
+export interface TaskAsk {
+  task: { key: string; title: string; acceptance: string };
+  fresh: boolean;
+  at: number;
+}
 
 /** Claude primero: es el agente por defecto (la suscripción en uso). */
 export const AGENT_LABEL: Record<AgentKind, string> = { claude: "Claude", codex: "Codex" };
@@ -85,7 +94,17 @@ export interface SessionView {
   sessionCostUsd: number;
   canResume: boolean;
   attempt: Attempt | null;
+  /** Modo de permisos de la sesión abierta (solo Claude). */
+  mode: ClaudeMode | null;
+  /** Modelo elegido en la sesión abierta; `null`: el de la cuenta. */
+  model: string | null;
+  /** Modelos que ofrece el agente de la sesión abierta. */
+  models: ModelChoice[];
+  /** Esfuerzo de la sesión abierta (`low`…`max`); `null`: el de la configuración. */
+  effort: string | null;
 }
+
+export type { ModelChoice } from "./models";
 
 export interface LimitWindow {
   /** 0–100. */
@@ -119,10 +138,38 @@ type AgentEvent =
   | { kind: "session"; view: SessionView }
   | { kind: "delta"; project: string; rev: number; itemId: string; delta: string };
 
+/** Datos del intento que se crea al enviar en modo «intento nuevo». */
+export interface NewAttemptOptions {
+  /** Rama o commit de partida; vacío = HEAD del checkout principal. */
+  base?: string;
+  task?: string;
+  agent: AgentKind;
+}
+
 interface AgentsState {
   sessions: Record<string, SessionView>;
   /** Último error de una acción, por proyecto. */
   errors: Record<string, string | undefined>;
+  /** El compositor creará un intento nuevo al enviar (en vez de seguir el que se muestra). */
+  fresh: Record<string, boolean>;
+  /** Petición que se envía en cuanto la sesión que se está abriendo quede lista. */
+  pending: Record<string, string | undefined>;
+  setFresh: (project: string, on: boolean) => void;
+  /**
+   * Tarea que el usuario quiere trabajar (Tareas → Empezar): el panel Sesión la recoge y
+   * propone la petición en el compositor, en la sesión en curso o en un intento nuevo.
+   */
+  taskAsk: Record<string, TaskAsk | undefined>;
+  askTask: (project: string, task: TaskAsk["task"], fresh: boolean) => void;
+  takeTaskAsk: (project: string) => TaskAsk | undefined;
+  /**
+   * Envía `text` al agente y hace lo necesario antes: crear el intento (modo nuevo, o si no hay
+   * uno que se pueda seguir) o abrir la sesión del intento mostrado. Devuelve `false` si no se
+   * pudo empezar; la petición no se pierde: queda en `pending` hasta enviarse o devolverse.
+   */
+  ask: (project: string, text: string, fresh: NewAttemptOptions) => Promise<boolean>;
+  /** Saca la petición pendiente (para devolverla al compositor si la sesión no se abrió). */
+  takePending: (project: string) => string | undefined;
   start: (project: string, mode: StartMode, task?: string, base?: string, agent?: AgentKind) => Promise<void>;
   /** Intentos del proyecto, del más reciente al más antiguo. */
   list: (project: string) => Promise<Attempt[]>;
@@ -135,6 +182,12 @@ interface AgentsState {
   decide: (project: string, requestId: string, decision: string) => Promise<void>;
   cancel: (project: string) => Promise<void>;
   stop: (project: string) => Promise<void>;
+  /** Cambia el modo de permisos: en caliente si hay sesión, y para las siguientes. */
+  setMode: (project: string, mode: ClaudeMode) => Promise<boolean>;
+  /** Cambia el modelo (`null`: el de la cuenta): desde el próximo mensaje y para las siguientes. */
+  setModel: (project: string, model: string | null) => Promise<boolean>;
+  /** Cambia el esfuerzo (`null`: el de la configuración): desde el próximo mensaje y para las siguientes. */
+  setEffort: (project: string, effort: string | null) => Promise<boolean>;
 }
 
 export function isOpen(s: AgentState | undefined) {
@@ -163,7 +216,7 @@ export function stateLabel(s: AgentState | undefined): string {
   }
 }
 
-export const useAgents = create<AgentsState>((set) => {
+export const useAgents = create<AgentsState>((set, get) => {
   const run = async (project: string, f: () => Promise<unknown>) => {
     set((st) => ({ errors: { ...st.errors, [project]: undefined } }));
     try {
@@ -177,6 +230,38 @@ export const useAgents = create<AgentsState>((set) => {
   return {
     sessions: {},
     errors: {},
+    fresh: {},
+    pending: {},
+    setFresh: (project, on) => set((st) => ({ fresh: { ...st.fresh, [project]: on } })),
+    taskAsk: {},
+    askTask: (project, task, fresh) => set((st) => ({ taskAsk: { ...st.taskAsk, [project]: { task, fresh, at: Date.now() } } })),
+    takeTaskAsk: (project) => {
+      const ask = get().taskAsk[project];
+      if (ask) set((st) => ({ taskAsk: { ...st.taskAsk, [project]: undefined } }));
+      return ask;
+    },
+    ask: async (project, text, opts) => {
+      const st = get();
+      const view = st.sessions[project];
+      if (view?.state.state === "idle") return run(project, () => invoke("agent_send", { project, text }));
+      if (view && (view.state.state === "running" || view.state.state === "starting" || view.state.state === "stopping")) return false;
+      const attempt = view?.attempt ?? null;
+      const continuable = !!attempt && attempt.state !== "closed" && attempt.state !== "failed" && attempt.state !== "creating" && attempt.state !== "checking";
+      set((s) => ({ pending: { ...s.pending, [project]: text } }));
+      const ok =
+        st.fresh[project] || !continuable
+          ? await run(project, () =>
+              invoke("agent_start", { project, mode: "newAttempt", attempt: null, agent: opts.agent, task: opts.task || null, base: opts.base || null }),
+            )
+          : await run(project, () => invoke("agent_start", { project, mode: view?.canResume ? "resume" : "newThread", attempt: null, agent: null, task: null, base: null }));
+      if (ok) set((s) => ({ fresh: { ...s.fresh, [project]: false } }));
+      return ok;
+    },
+    takePending: (project) => {
+      const text = get().pending[project];
+      if (text !== undefined) set((s) => ({ pending: { ...s.pending, [project]: undefined } }));
+      return text;
+    },
     start: async (project, mode, task, base, agent) =>
       void (await run(project, () =>
         invoke("agent_start", { project, mode, attempt: null, agent: agent ?? null, task: task ?? null, base: base ?? null }),
@@ -202,6 +287,21 @@ export const useAgents = create<AgentsState>((set) => {
       void (await run(project, () => invoke("agent_decide", { project, requestId, decision }))),
     cancel: async (project) => void (await run(project, () => invoke("agent_cancel", { project }))),
     stop: async (project) => void (await run(project, () => invoke("agent_stop", { project }))),
+    setMode: async (project, mode) => {
+      const ok = await run(project, () => invoke("agent_set_mode", { project, mode }));
+      await reloadProjects();
+      return ok;
+    },
+    setModel: async (project, model) => {
+      const ok = await run(project, () => invoke("agent_set_model", { project, model }));
+      await reloadProjects();
+      return ok;
+    },
+    setEffort: async (project, effort) => {
+      const ok = await run(project, () => invoke("agent_set_effort", { project, effort }));
+      await reloadProjects();
+      return ok;
+    },
   };
 });
 
@@ -218,6 +318,21 @@ function apply(e: AgentEvent) {
     return { sessions: { ...st.sessions, [e.project]: { ...cur, rev: e.rev, items } } };
   });
 }
+
+/**
+ * Envía la petición pendiente cuando su sesión queda lista. Si la sesión no llega a abrirse
+ * (error o bloqueo), la petición se queda en `pending` y el compositor la recupera.
+ */
+useAgents.subscribe((st) => {
+  for (const [project, text] of Object.entries(st.pending)) {
+    if (text === undefined || st.sessions[project]?.state.state !== "idle") continue;
+    useAgents.setState((s) => ({ pending: { ...s.pending, [project]: undefined } }));
+    void st.send(project, text).then((ok) => {
+      // Si falla el envío, la petición vuelve al compositor en vez de perderse.
+      if (!ok) useAgents.setState((s) => ({ pending: { ...s.pending, [project]: text } }));
+    });
+  }
+});
 
 /** Se suscribe a los eventos y carga las sesiones (también tras recargar la ventana). */
 async function connect() {

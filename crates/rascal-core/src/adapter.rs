@@ -123,6 +123,8 @@ pub enum AgentEvent {
     Stats(TurnStats),
     /// Id para reanudar la conversación (Claude lo anuncia en el primer turno).
     SessionRef(String),
+    /// El agente cambió de modo de permisos por su cuenta (al aprobar un plan).
+    ModeChanged(ClaudeMode),
     Notice(String),
     /// El proceso terminó.
     Closed,
@@ -151,6 +153,22 @@ pub trait AgentSession: Send + Sync {
     fn next_event(&self, timeout: Duration) -> Option<AgentEvent>;
     /// Cierra el proceso y confirma que no quede nada del grupo.
     fn shutdown(&self, grace: Duration) -> Shutdown;
+    /// Cambia el modo de permisos sin cerrar la sesión. Vale también a mitad de turno.
+    fn set_mode(&self, _mode: ClaudeMode) -> Result<(), String> {
+        Err(format!("{} no cambia de modo en caliente", self.kind().label()))
+    }
+    /// Cambia el modelo sin cerrar la sesión. `None`: el de la cuenta. Vale desde el turno siguiente.
+    fn set_model(&self, _model: Option<&str>) -> Result<(), String> {
+        Err(format!("{} no cambia de modelo en caliente", self.kind().label()))
+    }
+    /// Cambia el esfuerzo sin cerrar la sesión. `None`: el de la configuración. Vale desde el turno siguiente.
+    fn set_effort(&self, _effort: Option<&str>) -> Result<(), String> {
+        Err(format!("{} no cambia de esfuerzo en caliente", self.kind().label()))
+    }
+    /// Modelos que ofrece el agente, si los informa.
+    fn models(&self) -> Vec<ModelChoice> {
+        Vec::new()
+    }
 }
 
 /// Qué configuración del usuario carga Claude Code dentro del intento.
@@ -166,39 +184,90 @@ pub enum ClaudeProfile {
     User,
 }
 
-/// Qué pide permiso. Los comandos siempre lo piden: en Windows no hay sandbox.
+/// Qué pide permiso. Se elige por proyecto y se cambia en caliente desde el compositor.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ClaudeMode {
-    /// Cada edición y cada comando (`--permission-mode default`).
+    /// Manual: cada edición y cada comando (`--permission-mode default`).
     #[default]
     Default,
     /// Las ediciones dentro del worktree no preguntan; los comandos sí (`acceptEdits`).
     AcceptEdits,
+    /// Solo lee y propone un plan; no edita ni ejecuta hasta aprobarlo (`plan`).
+    Plan,
+    /// Un clasificador de Claude Code decide qué necesita permiso (`auto`).
+    Auto,
+    /// Acceso completo: nada pide permiso (`bypassPermissions`). En Windows no hay sandbox.
+    BypassPermissions,
+}
+
+impl ClaudeMode {
+    pub fn arg(self) -> &'static str {
+        match self {
+            ClaudeMode::Default => "default",
+            ClaudeMode::AcceptEdits => "acceptEdits",
+            ClaudeMode::Plan => "plan",
+            ClaudeMode::Auto => "auto",
+            ClaudeMode::BypassPermissions => "bypassPermissions",
+        }
+    }
+
+    pub fn parse(s: &str) -> Result<Self, String> {
+        serde_json::from_value(Value::String(s.into())).map_err(|_| format!("modo de permisos desconocido: {s}"))
+    }
+
+    pub fn describe(self) -> &'static str {
+        match self {
+            ClaudeMode::Default => "modo Manual: pide permiso para cada edición y cada comando",
+            ClaudeMode::AcceptEdits => "edita el worktree sin preguntar; los comandos sí piden permiso",
+            ClaudeMode::Plan => "modo Plan: solo lee y propone; no edita ni ejecuta hasta que apruebes el plan",
+            ClaudeMode::Auto => "modo Automático: Claude Code decide qué acciones necesitan tu permiso",
+            ClaudeMode::BypassPermissions => "acceso completo: edita y ejecuta comandos sin preguntar",
+        }
+    }
 }
 
 /// Opciones de Claude Code por proyecto (`claude` en `projects.json`).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ClaudeOptions {
     pub profile: ClaudeProfile,
     pub permission_mode: ClaudeMode,
+    /// Alias (`opus`, `sonnet`, `haiku`…) o id completo. `None`: el de la cuenta.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Esfuerzo (`low`, `medium`, `high`, `xhigh`, `max`). `None`: el de la configuración.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+}
+
+/// Niveles de esfuerzo que acepta `claude --effort`.
+pub const CLAUDE_EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+
+/// Valida un nivel de esfuerzo. Vacío o `default`: el de la configuración.
+pub fn parse_effort(effort: Option<String>) -> Result<Option<String>, String> {
+    match effort.map(|e| e.trim().to_ascii_lowercase()).filter(|e| !e.is_empty() && e != "default") {
+        Some(e) if CLAUDE_EFFORTS.contains(&e.as_str()) => Ok(Some(e)),
+        Some(e) => Err(format!("esfuerzo desconocido: {e}")),
+        None => Ok(None),
+    }
 }
 
 impl ClaudeOptions {
     pub fn permission_mode_arg(&self) -> &'static str {
-        match self.permission_mode {
-            ClaudeMode::Default => "default",
-            ClaudeMode::AcceptEdits => "acceptEdits",
-        }
+        self.permission_mode.arg()
     }
 
-    /// Argumentos de la CLI que dependen del perfil.
+    /// Argumentos de la CLI que dependen del perfil. Siempre se permite pasar a acceso
+    /// completo en caliente: sin `--allow-dangerously-skip-permissions` la CLI lo rechaza,
+    /// y el modo solo se activa si el usuario lo elige en Rascal.
     pub fn profile_args(&self) -> Vec<String> {
-        match self.profile {
+        let mut args = match self.profile {
             ClaudeProfile::Isolated => vec!["--setting-sources".into(), "project,local".into()],
             ClaudeProfile::User => Vec::new(),
-        }
+        };
+        args.push("--allow-dangerously-skip-permissions".into());
+        args
     }
 
     /// Descripción breve para el aviso al abrir la sesión.
@@ -207,12 +276,76 @@ impl ClaudeOptions {
             ClaudeProfile::Isolated => "configuración aislada (sin tus plugins, hooks ni skills; sí el CLAUDE.md del proyecto)",
             ClaudeProfile::User => "tu configuración (plugins, hooks y skills incluidos)",
         };
-        let mode = match self.permission_mode {
-            ClaudeMode::Default => "pide permiso para cada edición y cada comando",
-            ClaudeMode::AcceptEdits => "edita el worktree sin preguntar; los comandos sí piden permiso",
-        };
-        format!("{profile}; {mode}")
+        format!("{profile}; {}", self.permission_mode.describe())
     }
+}
+
+/// Modelo que ofrece la CLI (respuesta de `initialize`).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelChoice {
+    /// Lo que se pasa a `--model` o a `set_model`.
+    pub value: String,
+    pub label: String,
+    pub description: String,
+    /// Id exacto al que apunta (`claude-opus-5-5` para el alias `opus`). Vacío si no se informa.
+    pub resolved: String,
+    /// Versión anterior o secundaria: la CLI la lista aparte («Más modelos»).
+    pub overflow: bool,
+    /// Niveles de esfuerzo que admite. Vacío: el modelo no admite esfuerzo.
+    pub effort_levels: Vec<String>,
+}
+
+/// Modelos de la respuesta de `initialize`. Sin `supportedEffortLevels` pero con
+/// `supportsEffort`, se suponen todos los niveles; sin ninguno de los dos, ninguno.
+pub fn claude_models(init: &Value) -> Vec<ModelChoice> {
+    let text = |m: &Value, k: &str| m.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
+    init.get("models")
+        .and_then(Value::as_array)
+        .map(|list| {
+            list.iter()
+                .filter_map(|m| {
+                    let levels = m.get("supportedEffortLevels").and_then(Value::as_array);
+                    let effort_levels = match levels {
+                        Some(l) => l.iter().filter_map(Value::as_str).filter(|e| CLAUDE_EFFORTS.contains(e)).map(String::from).collect(),
+                        None if m.get("supportsEffort").and_then(Value::as_bool) == Some(true) => CLAUDE_EFFORTS.iter().map(|e| e.to_string()).collect(),
+                        None => Vec::new(),
+                    };
+                    Some(ModelChoice {
+                        value: m.get("value")?.as_str()?.to_string(),
+                        label: text(m, "displayName"),
+                        description: text(m, "description"),
+                        resolved: text(m, "resolvedModel"),
+                        overflow: m.get("overflow").and_then(Value::as_bool).unwrap_or(false),
+                        effort_levels,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Catálogo de la cuenta sin abrir sesión: lanza la CLI, pide `initialize` y la cierra. No
+/// envía mensajes, así que no gasta uso. Valida la sesión de `claude auth` antes.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClaudeCatalog {
+    pub models: Vec<ModelChoice>,
+    /// Versión de Claude Code que respondió.
+    pub version: Option<String>,
+}
+
+pub fn claude_catalog(cwd: &Path, opts: &ClaudeOptions) -> Result<ClaudeCatalog, String> {
+    let program = claude::find_claude();
+    claude_auth(&program)?;
+    let mut spec = ClaudeSpec::new(cwd);
+    spec.program = program;
+    spec.extra_args = opts.profile_args();
+    let session = ClaudeSession::spawn(&spec).map_err(|e| format!("no se pudo iniciar Claude Code: {e}"))?;
+    let init = session.initialize();
+    let _ = session.shutdown(Duration::from_secs(3));
+    let init = init?;
+    Ok(ClaudeCatalog { models: claude_models(&init), version: init.get("claude_code_version").and_then(Value::as_str).map(String::from) })
 }
 
 /// Uso de una ventana de límite de la suscripción.
@@ -269,6 +402,8 @@ pub struct OpenSpec {
     pub resume: Option<String>,
     /// Solo para Claude.
     pub claude: ClaudeOptions,
+    /// Herramientas de Rascal para el agente (solo Claude; ver [`crate::host`]).
+    pub tools: Option<crate::host::Tools>,
 }
 
 /// Sesión abierta. `resumed`: `Some(true)` si reanudó la conversación, `Some(false)` si se
@@ -596,33 +731,61 @@ pub struct ClaudeAgent {
     /// Procesos del Job al empezar el turno: la CLI y, si ya existe, su shell persistente
     /// (`bash.exe` con su `conhost.exe`), que Claude Code mantiene entre comandos.
     baseline: Mutex<Vec<u32>>,
+    /// Modos de la CLI que ofrece `initialize`.
+    models: Vec<ModelChoice>,
+    /// Modo al que se vuelve al aprobar un plan: el último elegido que no sea Plan.
+    after_plan: Mutex<ClaudeMode>,
+    /// Herramientas que Rascal sirve a Claude por el canal de control.
+    host: Option<crate::host::Tools>,
 }
 
 impl ClaudeAgent {
     fn open(spec: &OpenSpec) -> Result<Opened, String> {
         let program = claude::find_claude();
         claude_auth(&program)?;
+        // `--mcp-config` en un archivo: el JSON en línea no pasa entero por un `.cmd` (pruebas).
+        let mcp_config = match &spec.tools {
+            Some(_) => {
+                let path = std::env::temp_dir().join("rascal-mcp.json");
+                std::fs::write(&path, crate::host::mcp_config()).map_err(|e| format!("no se pudo preparar el MCP de Rascal: {e}"))?;
+                Some(path)
+            }
+            None => None,
+        };
+        let sdk_servers: &[&str] = if spec.tools.is_some() { &[crate::host::SERVER] } else { &[] };
         let build = |resume: Option<String>| {
             let mut s = ClaudeSpec::new(&spec.cwd);
             s.program = program.clone();
             s.ledger = spec.ledger.clone();
             s.resume = resume;
-            s.model = std::env::var("RASCAL_CLAUDE_MODEL").ok().filter(|m| !m.trim().is_empty());
+            // `RASCAL_CLAUDE_MODEL` manda sobre el proyecto: así las pruebas fijan `haiku`.
+            s.model = std::env::var("RASCAL_CLAUDE_MODEL").ok().or_else(|| spec.claude.model.clone()).filter(|m| !m.trim().is_empty());
             s.permission_mode = spec.claude.permission_mode_arg().into();
             s.extra_args = spec.claude.profile_args();
+            if let Some(effort) = &spec.claude.effort {
+                s.extra_args.extend(["--effort".into(), effort.clone()]);
+            }
+            if let (Some(tools), Some(config)) = (&spec.tools, &mcp_config) {
+                // Las herramientas de Rascal no piden permiso: actúan sobre datos de Rascal y se
+                // ven en la conversación. Lo irreversible (aprobar, integrar) no es herramienta.
+                s.extra_args.extend(["--mcp-config".into(), config.to_string_lossy().into_owned(), "--allowedTools".into(), crate::host::ALLOW_ALL.into()]);
+                if let Some(text) = tools.0.instructions() {
+                    s.extra_args.extend(["--append-system-prompt".into(), text]);
+                }
+            }
             s
         };
-        let start = |resume: Option<String>| -> Result<ClaudeSession, String> {
+        let start = |resume: Option<String>| -> Result<(ClaudeSession, Value), String> {
             let session = ClaudeSession::spawn(&build(resume)).map_err(|e| format!("no se pudo iniciar Claude Code: {e}"))?;
-            match session.initialize() {
-                Ok(_) => Ok(session),
+            match session.initialize_with(sdk_servers) {
+                Ok(init) => Ok((session, init)),
                 Err(e) => {
                     let _ = session.shutdown(Duration::from_secs(3));
                     Err(e)
                 }
             }
         };
-        let (session, resumed) = match &spec.resume {
+        let ((session, init), resumed) = match &spec.resume {
             Some(id) => match start(Some(id.clone())) {
                 Ok(s) => (s, Some(true)),
                 Err(e) => {
@@ -643,6 +806,9 @@ impl ClaudeAgent {
                 interrupting: Mutex::new(false),
                 tools: Mutex::default(),
                 baseline: Mutex::default(),
+                models: claude_models(&init),
+                after_plan: Mutex::new(if spec.claude.permission_mode == ClaudeMode::Plan { ClaudeMode::Default } else { spec.claude.permission_mode }),
+                host: spec.tools.clone(),
             }),
             resumed,
         })
@@ -713,6 +879,16 @@ impl ClaudeAgent {
                 "rate_limit_event" => claude_limits(&message).map(|l| vec![AgentEvent::Usage(l)]).unwrap_or_default(),
                 _ => Vec::new(),
             },
+            claude::Incoming::ControlRequest { request_id, subtype, request } if subtype == "mcp_message" && self.host.is_some() => {
+                let tools = self.host.as_ref().expect("comprobado arriba");
+                if request.get("server_name").and_then(Value::as_str) != Some(crate::host::SERVER) {
+                    let _ = self.session.respond_error(&request_id, "servidor MCP desconocido");
+                    return Vec::new();
+                }
+                let reply = request.get("message").and_then(|m| crate::host::handle(tools.0.as_ref(), m));
+                let _ = self.session.respond_mcp(&request_id, reply);
+                Vec::new()
+            }
             claude::Incoming::ControlRequest { request_id, subtype, .. } => {
                 // Hooks o MCP del SDK: Rascal no los atiende. Se responde para no colgar el turno.
                 let _ = self.session.respond_error(&request_id, "Rascal no atiende esta solicitud");
@@ -776,6 +952,13 @@ impl AgentSession for ClaudeAgent {
                 self.session.deny(&req, "El usuario rechazó esta acción y terminó el turno en Rascal.", true)
             }
         };
+        // Plan aprobado: la CLI sigue en Plan hasta que se le diga otra cosa.
+        if r.is_ok() && decision == Decision::Accept && req.tool_name == "ExitPlanMode" {
+            let mode = *self.after_plan.lock().unwrap();
+            if self.session.set_permission_mode(mode.arg()).is_ok() {
+                self.local.lock().unwrap().push_back(AgentEvent::ModeChanged(mode));
+            }
+        }
         let status = if decision == Decision::Accept { None } else { Some("declined") };
         if let (Some(status), Some(id)) = (status, req.tool_use_id.as_deref()) {
             if let Some(mut item) = self.tools.lock().unwrap().remove(id) {
@@ -825,6 +1008,26 @@ impl AgentSession for ClaudeAgent {
     fn shutdown(&self, grace: Duration) -> Shutdown {
         self.session.shutdown(grace)
     }
+
+    fn set_mode(&self, mode: ClaudeMode) -> Result<(), String> {
+        self.session.set_permission_mode(mode.arg())?;
+        if mode != ClaudeMode::Plan {
+            *self.after_plan.lock().unwrap() = mode;
+        }
+        Ok(())
+    }
+
+    fn set_model(&self, model: Option<&str>) -> Result<(), String> {
+        self.session.set_model(model.unwrap_or("default"))
+    }
+
+    fn set_effort(&self, effort: Option<&str>) -> Result<(), String> {
+        self.session.set_effort(effort)
+    }
+
+    fn models(&self) -> Vec<ModelChoice> {
+        self.models.clone()
+    }
 }
 
 fn claude_approval(req: &PermissionRequest) -> ApprovalPrompt {
@@ -855,6 +1058,31 @@ fn tool_summary(name: &str, input: &Value) -> Option<String> {
         })
 }
 
+/// Resumen legible de una herramienta de Rascal (`mcp__rascal__*`): «Tareas · crear «Login»».
+fn rascal_tool_summary(name: &str, input: &Value) -> Option<String> {
+    let tool = name.strip_prefix("mcp__rascal__")?;
+    let s = |k: &str| input.get(k).and_then(Value::as_str).unwrap_or_default().chars().take(120).collect::<String>();
+    let what = match tool {
+        "tasks_list" => "ver la lista".to_string(),
+        "task_get" => format!("ver {}", s("key")),
+        "task_create" => format!("crear «{}»", s("title")),
+        "task_update" => format!("editar {}", s("key")),
+        "task_set_state" => {
+            let state = match s("state").as_str() {
+                "blocked" => "bloqueada",
+                "done" => "hecha",
+                "discarded" => "descartada",
+                "pending" => "sin marca",
+                other => return Some(format!("Tareas · {} → {other}", s("key"))),
+            };
+            format!("{} → {state}", s("key"))
+        }
+        "task_start" => format!("preparar un intento de {}", s("key")),
+        other => other.to_string(),
+    };
+    Some(format!("Tareas · {what}"))
+}
+
 /// Elementos de un mensaje `assistant`: texto y llamadas a herramientas.
 pub fn claude_assistant(message: &Value) -> Vec<AgentItem> {
     let id = message.pointer("/message/id").and_then(Value::as_str).unwrap_or("assistant");
@@ -880,7 +1108,7 @@ pub fn claude_assistant(message: &Value) -> Vec<AgentItem> {
                     AgentItem::new(tool_id, "fileChange", "inProgress", path)
                 } else {
                     let mut it = AgentItem::new(tool_id, "tool", "inProgress", "");
-                    it.command = tool_summary(name, &input).or_else(|| Some(name.to_string()));
+                    it.command = rascal_tool_summary(name, &input).or_else(|| tool_summary(name, &input)).or_else(|| Some(name.to_string()));
                     it
                 };
                 if item.command.is_none() && item.kind == "command" {
@@ -941,6 +1169,13 @@ mod tests {
         assert_eq!((items[2].kind.as_str(), items[2].text.as_str()), ("fileChange", "hello.txt"));
         assert_eq!((items[3].kind.as_str(), items[3].command.as_deref()), ("tool", Some("Read a.txt")));
         assert!(items[1..].iter().all(|i| i.status == "inProgress"));
+        let rascal = json!({ "message": { "id": "m2", "content": [
+            { "type": "tool_use", "id": "r1", "name": "mcp__rascal__task_set_state", "input": { "key": "RAS-3", "state": "blocked", "note": "x" } },
+            { "type": "tool_use", "id": "r2", "name": "mcp__rascal__task_create", "input": { "title": "Login", "acceptance": "y" } },
+        ] } });
+        let items = claude_assistant(&rascal);
+        assert_eq!(items[0].command.as_deref(), Some("Tareas · RAS-3 → bloqueada"));
+        assert_eq!(items[1].command.as_deref(), Some("Tareas · crear «Login»"));
     }
 
     #[test]
@@ -1034,6 +1269,16 @@ mod tests {
     }
 
     #[test]
+    fn claude_effort_is_validated() {
+        assert_eq!(parse_effort(None), Ok(None));
+        assert_eq!(parse_effort(Some("default".into())), Ok(None));
+        assert_eq!(parse_effort(Some(" High ".into())), Ok(Some("high".into())));
+        assert!(parse_effort(Some("turbo".into())).is_err());
+        let opts: ClaudeOptions = serde_json::from_value(json!({ "effort": "xhigh" })).unwrap();
+        assert_eq!(opts.effort.as_deref(), Some("xhigh"));
+    }
+
+    #[test]
     fn claude_options_default_to_isolated_and_reach_the_command_line() {
         let opts: ClaudeOptions = serde_json::from_value(json!({})).unwrap();
         assert_eq!(opts, ClaudeOptions::default());
@@ -1050,9 +1295,51 @@ mod tests {
         assert!(line.contains("--setting-sources project,local"), "{line}");
 
         let user: ClaudeOptions = serde_json::from_value(json!({ "profile": "user", "permissionMode": "acceptEdits" })).unwrap();
-        let line = args(user);
+        let line = args(user.clone());
         assert!(line.contains("--permission-mode acceptEdits"), "{line}");
         assert!(!line.contains("--setting-sources"), "{line}");
+        assert!(line.contains("--allow-dangerously-skip-permissions"), "{line}");
         assert_eq!(serde_json::to_value(user).unwrap(), json!({ "profile": "user", "permissionMode": "acceptEdits" }));
+
+        let full: ClaudeOptions = serde_json::from_value(json!({ "permissionMode": "bypassPermissions", "model": "sonnet" })).unwrap();
+        assert_eq!(full.permission_mode, ClaudeMode::BypassPermissions);
+        assert_eq!(full.model.as_deref(), Some("sonnet"));
+        assert!(args(full).contains("--permission-mode bypassPermissions"));
+    }
+
+    #[test]
+    fn claude_modes_parse_and_models_come_from_initialize() {
+        for m in ["default", "acceptEdits", "plan", "auto", "bypassPermissions"] {
+            assert_eq!(ClaudeMode::parse(m).unwrap().arg(), m);
+        }
+        assert!(ClaudeMode::parse("dontAsk").is_err());
+        let init = json!({ "models": [
+            { "value": "default", "displayName": "Default (recommended)", "description": "Opus 5.5 · Best for everyday, complex tasks" },
+            { "value": "sonnet", "displayName": "Sonnet 5.5", "description": "Efficient for routine tasks" },
+            { "displayName": "sin valor" }
+        ] });
+        let models = claude_models(&init);
+        assert_eq!(models.len(), 2);
+        assert_eq!((models[1].value.as_str(), models[1].label.as_str()), ("sonnet", "Sonnet 5.5"));
+        assert!(claude_models(&json!({ "commands": [] })).is_empty());
+    }
+
+    #[test]
+    fn claude_models_carry_id_overflow_and_effort_levels() {
+        let init = json!({ "models": [
+            { "value": "opus", "displayName": "Opus 5.5", "resolvedModel": "claude-opus-5-5", "supportsEffort": true, "supportedEffortLevels": ["low", "high", "turbo"] },
+            { "value": "claude-opus-4-6", "displayName": "Opus 4.6", "overflow": true, "supportsEffort": true },
+            { "value": "claude-haiku-4-5", "displayName": "Haiku 4.5", "overflow": true }
+        ] });
+        let m = claude_models(&init);
+        assert_eq!(m[0].resolved, "claude-opus-5-5");
+        assert!(!m[0].overflow);
+        // Los niveles desconocidos se descartan.
+        assert_eq!(m[0].effort_levels, ["low", "high"]);
+        // `supportsEffort` sin lista: todos los niveles.
+        assert!(m[1].overflow);
+        assert_eq!(m[1].effort_levels.len(), CLAUDE_EFFORTS.len());
+        // Sin `supportsEffort`: no admite esfuerzo.
+        assert!(m[2].effort_levels.is_empty());
     }
 }

@@ -12,6 +12,7 @@ mod agent;
 mod checks;
 mod notify;
 mod services;
+mod task_tools;
 mod tasks;
 
 #[derive(Clone, Serialize)]
@@ -192,7 +193,11 @@ fn load_projects(app: &AppHandle) -> Result<Vec<Project>, String> {
 /// `projects.json`, para no perder lo que Rascal no conoce. Valen desde la próxima sesión.
 #[tauri::command]
 fn project_set_claude(app: AppHandle, project: String, options: rascal_core::adapter::ClaudeOptions) -> Result<(), String> {
-    set_project_key(&app, &project, "claude", Some(serde_json::to_value(options).map_err(|e| e.to_string())?))
+    save_claude_options(&app, &project, &options)
+}
+
+pub(crate) fn save_claude_options(app: &AppHandle, project: &str, options: &rascal_core::adapter::ClaudeOptions) -> Result<(), String> {
+    set_project_key(app, project, "claude", Some(serde_json::to_value(options).map_err(|e| e.to_string())?))
 }
 
 /// Shell de las terminales nuevas del proyecto: `pwsh`, `powershell`, `cmd`, un ejecutable, o
@@ -335,6 +340,21 @@ fn project_branch(app: AppHandle, id: String) -> Result<String, String> {
     Ok(branch)
 }
 
+/// Ramas locales del checkout principal, para elegir la base de un intento nuevo. Sin las de
+/// Rascal (`rascal/…`), que son de intentos. La actual va primero.
+#[tauri::command(async)]
+fn project_branches(app: AppHandle, id: String) -> Result<Vec<String>, String> {
+    let root = agent::project_root(&app, &id)?;
+    let current = rascal_core::git::git(&root, &["symbolic-ref", "--quiet", "--short", "HEAD"]).map(|b| b.trim().to_string()).ok();
+    let out = rascal_core::git::git(&root, &["for-each-ref", "--sort=-committerdate", "--format=%(refname:short)", "refs/heads"])?;
+    let mut branches: Vec<String> = out.lines().map(str::trim).filter(|b| !b.is_empty() && !b.starts_with("rascal/")).map(String::from).collect();
+    if let Some(cur) = current {
+        branches.retain(|b| *b != cur);
+        branches.insert(0, cur);
+    }
+    Ok(branches)
+}
+
 /// Raíz del repositorio en desarrollo (`src-tauri/..`).
 fn repo_root() -> String {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap_or(Path::new("."));
@@ -443,6 +463,7 @@ pub fn run() {
             project_add,
             project_remove,
             project_branch,
+            project_branches,
             open_in_editor,
             checks::project_set_check,
             wallpaper_set,
@@ -461,6 +482,10 @@ pub fn run() {
             agent::agent_decide,
             agent::agent_cancel,
             agent::agent_stop,
+            agent::agent_set_mode,
+            agent::agent_set_model,
+            agent::agent_set_effort,
+            agent::claude_catalog,
             agent::attempt_list,
             agent::attempt_select,
             agent::attempt_review,
@@ -475,6 +500,8 @@ pub fn run() {
             tasks::tasks_list,
             tasks::task_create,
             tasks::task_update,
+            tasks::task_mark,
+            tasks::attempt_set_task,
             tasks::tasks_export,
             window_vibrancy
         ])

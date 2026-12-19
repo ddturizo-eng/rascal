@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::Duration;
 
-use rascal_core::adapter::{self, Account, AgentItem, AgentKind, AgentSession, ApprovalPrompt, CancelOutcome, Decision, Limits, OpenSpec, TurnStats};
+use rascal_core::adapter::{self, Account, AgentItem, AgentKind, AgentSession, ApprovalPrompt, CancelOutcome, ClaudeMode, ClaudeOptions, Decision, Limits, ModelChoice, OpenSpec, TurnStats};
 use rascal_core::attempt::{Attempt, AttemptState, Attempts, NewAttempt};
 use rascal_core::git::{FilePair, Review};
 use serde::Serialize;
@@ -73,6 +73,14 @@ pub struct SessionView {
     pub can_resume: bool,
     /// Intento en el que trabaja (o trabajó) la sesión: worktree, rama y estado.
     pub attempt: Option<Attempt>,
+    /// Modo de permisos de la sesión abierta (solo Claude).
+    pub mode: Option<ClaudeMode>,
+    /// Modelo elegido en la sesión abierta. `None`: el de la cuenta.
+    pub model: Option<String>,
+    /// Modelos que ofrece el agente de la sesión abierta.
+    pub models: Vec<ModelChoice>,
+    /// Esfuerzo elegido en la sesión abierta. `None`: el de la configuración.
+    pub effort: Option<String>,
 }
 
 #[derive(Clone, Serialize)]
@@ -88,6 +96,8 @@ pub enum AgentEvent {
 struct Session {
     view: SessionView,
     server: Option<Arc<dyn AgentSession>>,
+    /// Ya se avisó en esta sesión de que los comandos aprobados corren fuera del sandbox.
+    sandbox_noted: bool,
 }
 
 /// Cómo abrir la sesión.
@@ -225,8 +235,13 @@ impl Session {
                 session_cost_usd: 0.0,
                 can_resume: false,
                 attempt: None,
+                mode: None,
+                model: None,
+                models: Vec::new(),
+                effort: None,
             },
             server: None,
+            sandbox_noted: false,
         }
     }
 
@@ -359,9 +374,6 @@ pub fn agent_start(app: AppHandle, agents: State<'_, Agents>, project: String, m
         "newAttempt" => Mode::NewAttempt,
         other => return Err(format!("modo desconocido: {other}")),
     };
-    if mode != Mode::Resume {
-        agents.update(&project, |s| s.view.items.clear());
-    }
     open_session(&app, &agents, &project, mode, attempt, NewOptions { agent, task, base })
 }
 
@@ -435,6 +447,11 @@ fn open_session(app: &AppHandle, agents: &Agents, project: &str, mode: Mode, att
         Some(a) => Some(a),
         None => store.list(&project)?.into_iter().find(usable),
     };
+    // Conversación nueva: se limpia la vista solo ahora, cuando ya no hay rechazo posible
+    // (si la sesión estaba abierta, el usuario no pierde lo que veía).
+    if mode != Mode::Resume {
+        agents.update(&project, |s| s.view.items.clear());
+    }
     let attempt = match (mode, latest) {
         (Mode::NewAttempt, _) | (_, None) => {
             let repo = match project_root(app, &project) {
@@ -486,16 +503,14 @@ fn open_session(app: &AppHandle, agents: &Agents, project: &str, mode: Mode, att
             return fail(e);
         }
     };
-    let claude = crate::load_projects(app)
-        .ok()
-        .and_then(|ps| ps.into_iter().find(|p| p.id == project))
-        .and_then(|p| p.claude)
-        .unwrap_or_default();
+    let claude = claude_options(app, &project);
     let spec = OpenSpec {
         cwd: attempt.worktree.clone(),
         ledger: Some(store.ledger_path(attempt.id)),
         resume: if mode == Mode::Resume { attempt.session_ref.clone() } else { None },
-        claude,
+        claude: claude.clone(),
+        // Claude ve y gestiona las tareas del proyecto (servidor MCP de Rascal).
+        tools: (kind == AgentKind::Claude).then(|| rascal_core::host::Tools(Arc::new(crate::task_tools::TaskTools::new(app.clone(), project.clone(), attempt.id)))),
     };
     let opened = match adapter::open(kind, &spec) {
         Ok(o) => o,
@@ -524,6 +539,12 @@ fn open_session(app: &AppHandle, agents: &Agents, project: &str, mode: Mode, att
         s.view.limits = None;
         s.view.last_turn = None;
         s.view.session_cost_usd = 0.0;
+        s.sandbox_noted = false;
+        let claude_session = kind == AgentKind::Claude;
+        s.view.mode = claude_session.then_some(claude.permission_mode);
+        s.view.model = if claude_session { claude.model.clone() } else { None };
+        s.view.models = server.models();
+        s.view.effort = if claude_session { claude.effort.clone() } else { None };
         s.push(notice(&match opened.resumed {
             Some(true) => format!("{label} reanudó la conversación del intento {}: conserva el contexto.", attempt.name),
             Some(false) => format!("No se pudo reanudar la conversación: {label} empieza sin el contexto anterior."),
@@ -619,6 +640,10 @@ fn pump(app: AppHandle, project: String, attempt_id: i64, server: Arc<dyn AgentS
                 }
             }
             adapter::AgentEvent::Notice(text) => agents.update(&project, |s| s.push(notice(&text))),
+            adapter::AgentEvent::ModeChanged(mode) => agents.update(&project, |s| {
+                s.view.mode = Some(mode);
+                s.push(notice(&format!("Plan aprobado: Claude sigue en {}.", mode_label(mode))));
+            }),
             adapter::AgentEvent::Closed => {
                 if ours(&agents) {
                     notify(&app, &project, Kind::AgentClosed, &format!("El proceso de {label} se cerró."));
@@ -672,8 +697,10 @@ pub fn agent_decide(agents: State<'_, Agents>, project: String, request_id: Stri
     server.decide(&request_id, decision)?;
     agents.update(&project, |s| {
         s.view.approvals.retain(|a| a.request_id != request_id);
-        if decision == Decision::Accept && approval.as_ref().is_some_and(|a| a.outside_sandbox) {
-            s.push(notice("Comando aprobado fuera del sandbox. Rascal lo rastrea para poder detenerlo."));
+        // Una vez por sesión: repetido tras cada comando solo era ruido.
+        if decision == Decision::Accept && approval.as_ref().is_some_and(|a| a.outside_sandbox) && !s.sandbox_noted {
+            s.sandbox_noted = true;
+            s.push(notice("Los comandos que apruebas corren fuera del sandbox. Rascal los rastrea para poder detenerlos."));
         }
     });
     Ok(())
@@ -695,6 +722,114 @@ pub fn agent_cancel(app: AppHandle, agents: State<'_, Agents>, project: String) 
         return Err("no se pudo confirmar la detención".into());
     }
     open_session(&app, &agents, &project, Mode::Resume, None, NewOptions::none())
+}
+
+pub fn mode_label(mode: ClaudeMode) -> &'static str {
+    match mode {
+        ClaudeMode::Default => "modo Manual",
+        ClaudeMode::AcceptEdits => "modo Editar sin preguntar",
+        ClaudeMode::Plan => "modo Plan",
+        ClaudeMode::Auto => "modo Automático",
+        ClaudeMode::BypassPermissions => "Acceso completo",
+    }
+}
+
+/// Opciones de Claude guardadas del proyecto.
+fn claude_options(app: &AppHandle, project: &str) -> ClaudeOptions {
+    crate::load_projects(app).ok().and_then(|ps| ps.into_iter().find(|p| p.id == project)).and_then(|p| p.claude).unwrap_or_default()
+}
+
+/// La sesión abierta de Claude del proyecto, si la hay.
+fn claude_server(agents: &Agents, project: &str) -> Option<Arc<dyn AgentSession>> {
+    agents.sessions.lock().unwrap().get(project).and_then(|s| s.server.clone()).filter(|s| s.kind() == AgentKind::Claude)
+}
+
+/// Cambia el modo de permisos de Claude: en la sesión abierta (en caliente) y en el proyecto,
+/// para las siguientes.
+#[tauri::command(async)]
+pub fn agent_set_mode(app: AppHandle, agents: State<'_, Agents>, project: String, mode: String) -> Result<(), String> {
+    let mode = ClaudeMode::parse(&mode)?;
+    if let Some(server) = claude_server(&agents, &project) {
+        server.set_mode(mode)?;
+        agents.update(&project, |s| {
+            s.view.mode = Some(mode);
+            s.push(notice(&format!("Claude pasa a {}.", mode_label(mode))));
+        });
+    }
+    let mut opts = claude_options(&app, &project);
+    opts.permission_mode = mode;
+    crate::save_claude_options(&app, &project, &opts)
+}
+
+/// Cambia el modelo de Claude: en la sesión abierta (desde el turno siguiente) y en el proyecto.
+#[tauri::command(async)]
+pub fn agent_set_model(app: AppHandle, agents: State<'_, Agents>, project: String, model: Option<String>) -> Result<(), String> {
+    let model = model.filter(|m| !m.trim().is_empty() && m != "default");
+    let mut opts = claude_options(&app, &project);
+    let mut drop_effort = false;
+    if let Some(server) = claude_server(&agents, &project) {
+        server.set_model(model.as_deref())?;
+        let (choice, effort) = {
+            let sessions = agents.sessions.lock().unwrap();
+            let view = sessions.get(&project).map(|s| &s.view);
+            let wanted = model.as_deref().unwrap_or("default");
+            (view.and_then(|v| v.models.iter().find(|c| c.value == wanted).cloned()), view.and_then(|v| v.effort.clone()))
+        };
+        // Un esfuerzo que el modelo nuevo no admite vuelve al de la configuración.
+        drop_effort = matches!((&choice, &effort), (Some(c), Some(e)) if !c.effort_levels.contains(e));
+        if drop_effort {
+            server.set_effort(None)?;
+        }
+        agents.update(&project, |s| {
+            let name = choice.as_ref().map(|c| c.label.clone()).filter(|l| !l.is_empty()).or(model.clone()).unwrap_or_else(|| "el modelo por defecto".into());
+            s.view.model = model.clone();
+            s.push(notice(&format!("Claude usará {name} desde el próximo mensaje.")));
+            if drop_effort {
+                s.view.effort = None;
+                s.push(notice(&format!("{name} no admite ese esfuerzo: vuelve al de tu configuración.")));
+            }
+        });
+    }
+    opts.model = model;
+    if drop_effort {
+        opts.effort = None;
+    }
+    crate::save_claude_options(&app, &project, &opts)
+}
+
+/// Modelos de la cuenta de Claude sin abrir sesión (`initialize` y cierre; no gasta uso).
+#[tauri::command(async)]
+pub fn claude_catalog(app: AppHandle, project: String) -> Result<adapter::ClaudeCatalog, String> {
+    let root = project_root(&app, &project)?;
+    adapter::claude_catalog(&root, &claude_options(&app, &project))
+}
+
+/// Cambia el esfuerzo de Claude: en la sesión abierta (desde el turno siguiente) y en el proyecto.
+#[tauri::command(async)]
+pub fn agent_set_effort(app: AppHandle, agents: State<'_, Agents>, project: String, effort: Option<String>) -> Result<(), String> {
+    let effort = adapter::parse_effort(effort)?;
+    if let Some(server) = claude_server(&agents, &project) {
+        server.set_effort(effort.as_deref())?;
+        agents.update(&project, |s| {
+            s.view.effort = effort.clone();
+            let name = effort.as_deref().map(effort_label).unwrap_or("el de tu configuración");
+            s.push(notice(&format!("Esfuerzo {name} desde el próximo mensaje.")));
+        });
+    }
+    let mut opts = claude_options(&app, &project);
+    opts.effort = effort;
+    crate::save_claude_options(&app, &project, &opts)
+}
+
+fn effort_label(effort: &str) -> &'static str {
+    match effort {
+        "low" => "bajo",
+        "medium" => "medio",
+        "high" => "alto",
+        "xhigh" => "muy alto",
+        "max" => "máximo",
+        _ => "desconocido",
+    }
 }
 
 #[tauri::command(async)]
