@@ -9,7 +9,7 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
-    "test:ui": "node --test ui/src/agent/models.test.ts ui/src/agent/paste.test.ts",
+    "test:ui": "node --test ui/src/agent/models.test.ts ui/src/agent/paste.test.ts ui/src/agent/review.test.ts",
     "tauri": "tauri",
     "e2e": "node scripts/e2e/flow.mjs"
   },

@@ -48,6 +48,7 @@ Los agentes de código ya escriben buenos cambios. Lo difícil es todo lo demás
 | **Compositor** | Escribir ya crea el intento desde la rama que elijas. Un pegado largo entra como adjunto con vista previa y se envía entero. Adjunta archivos del worktree o los cambios del intento. Mientras el agente trabaja, lo que escribes queda en cola. |
 | **Tareas** | Clave estable y criterio de aceptación. El estado se deriva de sus intentos y el roadmap se exporta a `docs/rascal-tasks.md` con detección de conflictos. |
 | **Intentos** | Worktree y rama por intento desde la base que elijas. Bloqueo en SQLite, reconciliación al arrancar, diff por archivo (unificado o lado a lado) y huella de revisión. |
+| **Revisión** | Panel propio en Review: archivos del intento con sus líneas añadidas y quitadas, marca de «visto» que se quita sola si el archivo cambia, y el diff al lado con el check y «Aprobar y cerrar» arriba. Cada línea del diff se comenta pulsando su número; «Pedir cambios» manda los comentarios al agente en un turno del mismo intento. La conversación queda como pestaña detrás. |
 | **Check y cierre** | Un comando por proyecto, validado y con límite de tiempo. Para cerrar se exige el último check, que haya pasado y que siga vigente. |
 | **Integración** | Commit de lo aprobado en la rama del intento y commit de merge en la rama actual del checkout principal, con un clic. |
 | **Terminales y servicios** | Terminales reales (ConPTY) con scrollback persistente. Servicios del proyecto (servidor de desarrollo, API) con logs y detención confirmada. |

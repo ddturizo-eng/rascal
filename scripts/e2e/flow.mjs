@@ -556,6 +556,56 @@ async function main() {
       await until("intento en la navegación", `document.querySelector('.nav .row.attempt.on')?.innerText.includes(${JSON.stringify(a.name)})`);
     });
 
+    await step("panel Revisión: archivos, diff, comentario en una línea y pedir cambios", async () => {
+      // El intento nuevo sale de main, que ya tiene saludo.txt: se le añade un archivo a mano.
+      const wt = await page.eval("(async () => (await window.__TAURI_INTERNALS__.invoke('attempt_list', { project: 'e2e' }))[0].worktree)()");
+      writeFileSync(join(wt, "notas.txt"), "primera línea\nsegunda línea\n");
+      // En Review, delante va Revisión (archivos, diff y check) y Sesión queda como pestaña detrás.
+      await page.eval("__e2e.click('Review'), true");
+      await until("panel Revisión con el archivo", "[...document.querySelectorAll('.rv .rv-file')].some((f) => f.textContent.includes('notas.txt'))");
+      const tabs = await page.eval("[...document.querySelectorAll('.dv-tab')].map((t) => t.textContent.trim())");
+      if (!tabs.includes("Revisión") || !tabs.includes("Sesión")) throw new Error("pestañas de Review: " + JSON.stringify(tabs));
+      await until(
+        "diff abierto solo, con cifras y check",
+        "document.querySelector('.rv-totals')?.textContent.includes('+2') && !!document.querySelector('.rv .cm-editor') && document.querySelector('.rv-diff').innerText.includes('primera línea') && !!document.querySelector('.rv .ag-check')",
+      );
+      // Comentar la línea 1 pulsando su número.
+      await page.eval(`(() => {
+        const g = [...document.querySelectorAll('.rv .cm-lineNumbers .cm-gutterElement')].find((e) => e.textContent.trim() === '1');
+        const r = g.getBoundingClientRect();
+        g.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, clientX: r.x + 2, clientY: r.y + r.height / 2 }));
+        return true;
+      })()`);
+      await until("formulario del comentario", "document.querySelector('.rv-draft')?.innerText.includes('notas.txt:1') && document.activeElement === document.querySelector('.rv-draft textarea')");
+      await page.eval("__e2e.type(document.querySelector('.rv-draft textarea'), 'Numera las dos líneas'), true");
+      await page.eval("__e2e.click('Guardar comentario'), true");
+      await until("comentario bajo su línea", "document.querySelector('.rv .cm-editor .rv-note')?.innerText.includes('Numera las dos líneas') && !!document.querySelector('.rv-file.on .rv-file-notes')");
+      const stored = await page.eval("Object.keys(localStorage).filter((k) => k.startsWith('rascal.review.comments.e2e.')).map((k) => localStorage.getItem(k)).join('')");
+      if (!stored.includes("Numera las dos líneas")) throw new Error("el comentario no se guardó: " + stored);
+      // Marcar como visto.
+      await page.eval("document.querySelector('.rv-file.on .rv-seen').click(), true");
+      await until("progreso de lo visto", "document.querySelector('.rv-progress')?.textContent.trim() === '1 de 1 vistos' && document.querySelector('.rv-file.on .rv-seen').getAttribute('aria-checked') === 'true'");
+      if (KEEP) await page.shot(join(tmp, "revision.png"));
+      // Pedir cambios: el agente recibe los comentarios en un turno del mismo intento.
+      await page.eval("__e2e.click('Pedir cambios (1)'), true");
+      await until("resumen de la petición", "document.querySelector('.rv-request-list')?.innerText.includes('notas.txt:1')");
+      await page.eval("__e2e.type(document.querySelector('.rv-request textarea'), 'Sin tocar nada más.'), true");
+      if (KEEP) await page.shot(join(tmp, "pedir-cambios.png"));
+      await page.eval("__e2e.click('Enviar a Claude'), true");
+      await until(
+        "petición en la conversación",
+        "__e2e.rows().some((r) => r.includes('Revisé los cambios del intento') && r.includes('notas.txt:1') && r.includes('Numera las dos líneas') && r.includes('Además: Sin tocar nada más.'))",
+      );
+      await until("aprobación del turno de cambios", "!!document.querySelector('.ag-approval')");
+      await page.eval("__e2e.click('Permitir una vez', document.querySelector('.ag-approval')), true");
+      await until("turno de cambios terminado", "__e2e.state() === 'Lista'");
+      // Enviados, los comentarios se vacían.
+      const left = await page.eval("Object.keys(localStorage).filter((k) => k.startsWith('rascal.review.comments.e2e.')).length");
+      if (left) throw new Error("quedaron comentarios tras pedir los cambios");
+      await page.eval("__e2e.click('Build'), true");
+      await until("de vuelta en Build", "!!document.querySelector('.ag-list') && !document.querySelector('.rv')");
+    });
+
     await step("conversación: comando completo, «Ir al final», anuncio y movimiento", async () => {
       // Velo de legibilidad bajo todo el panel Sesión (P2-H): con --panel-alpha 0,6, 0,625 de negro;
       // la lista ya no lleva el suyo (no se suma dos veces).
