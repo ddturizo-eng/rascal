@@ -6,3 +6,9 @@ target/
 
 # Tauri genera estos esquemas en cada build
 src-tauri/gen/
+
+# Ajustes locales de Claude Code (el hook del detector de impeccable vive aquí, solo en esta máquina)
+.claude/settings.local.json
+# Binario del detector de impeccable (17 MB): el lanzador lo descarga si falta
+.claude/skills/impeccable/scripts/bin/
+.impeccable/config.local.json
