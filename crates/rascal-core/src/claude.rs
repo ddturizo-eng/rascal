@@ -329,7 +329,26 @@ impl ClaudeSession {
 
     /// Debe ir antes del primer mensaje. Devuelve comandos, modelos y cuenta disponibles.
     pub fn initialize(&self) -> Result<Value, String> {
-        self.control("initialize", json!({ "hooks": null }), CONTROL_TIMEOUT)
+        self.initialize_with(&[])
+    }
+
+    /// Como [`Self::initialize`], declarando los servidores MCP que sirve el anfitrión
+    /// (ver [`crate::host`]): la CLI les hablará con `control_request` `mcp_message`.
+    pub fn initialize_with(&self, sdk_mcp_servers: &[&str]) -> Result<Value, String> {
+        let mut fields = json!({ "hooks": null });
+        if !sdk_mcp_servers.is_empty() {
+            fields["sdkMcpServers"] = json!(sdk_mcp_servers);
+        }
+        self.control("initialize", fields, CONTROL_TIMEOUT)
+    }
+
+    /// Responde una solicitud `mcp_message` con el mensaje JSON-RPC de respuesta (o vacío si
+    /// era una notificación).
+    pub fn respond_mcp(&self, request_id: &str, response: Option<Value>) -> Result<(), String> {
+        self.respond(request_id, match response {
+            Some(r) => json!({ "mcp_response": r }),
+            None => json!({}),
+        })
     }
 
     /// Corta el turno en curso. No garantiza que los comandos lanzados hayan terminado.
@@ -339,6 +358,16 @@ impl ClaudeSession {
 
     pub fn set_permission_mode(&self, mode: &str) -> Result<(), String> {
         self.control("set_permission_mode", json!({ "mode": mode }), CONTROL_TIMEOUT).map(|_| ())
+    }
+
+    /// Alias (`opus`, `sonnet`…), id completo o `default`. Vale desde el turno siguiente.
+    pub fn set_model(&self, model: &str) -> Result<(), String> {
+        self.control("set_model", json!({ "model": model }), CONTROL_TIMEOUT).map(|_| ())
+    }
+
+    /// Esfuerzo (`low`…`max`) o `None` para el de la configuración. Vale desde el turno siguiente.
+    pub fn set_effort(&self, effort: Option<&str>) -> Result<(), String> {
+        self.control("apply_flag_settings", json!({ "settings": { "effortLevel": effort } }), CONTROL_TIMEOUT).map(|_| ())
     }
 
     fn respond(&self, request_id: &str, response: Value) -> Result<(), String> {

@@ -7,7 +7,7 @@
 
 use std::time::Duration;
 
-use rascal_core::task::{ExportMode, ExportStatus, Task};
+use rascal_core::task::{ExportMode, ExportStatus, MarkBy, MarkState, Task};
 use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
 
@@ -31,7 +31,7 @@ fn board(app: &AppHandle, agents: &Agents, project: &str) -> Result<TaskBoard, S
 }
 
 /// Exporta si hace falta. Un fallo queda en el estado de la exportación, no en la acción.
-fn export(app: &AppHandle, agents: &Agents, project: &str, mode: ExportMode) -> Result<(), String> {
+pub(crate) fn export(app: &AppHandle, agents: &Agents, project: &str, mode: ExportMode) -> Result<(), String> {
     let root = project_root(app, project)?;
     agents.attempts()?.export_tasks(project, &root, mode)?;
     Ok(())
@@ -60,6 +60,37 @@ pub fn task_update(app: AppHandle, agents: State<'_, Agents>, project: String, i
     store.update_task(id, &title, &acceptance)?;
     let _ = export(&app, &agents, &project, ExportMode::Auto);
     board(&app, &agents, &project)
+}
+
+/// Marca el estado de la tarea a mano (`blocked` con motivo, `done`, `discarded`) o la quita
+/// (`pending`). Un intento nuevo de la tarea también la quita.
+#[tauri::command(async)]
+pub fn task_mark(app: AppHandle, agents: State<'_, Agents>, project: String, id: i64, state: String, note: Option<String>) -> Result<TaskBoard, String> {
+    let store = agents.attempts()?;
+    if store.task(id)?.project != project {
+        return Err("la tarea no es de este proyecto".into());
+    }
+    let mark = match state.as_str() {
+        "pending" => None,
+        s => Some(MarkState::parse(s)?),
+    };
+    store.mark_task(id, mark, note.as_deref(), MarkBy::User)?;
+    let _ = export(&app, &agents, &project, ExportMode::Auto);
+    board(&app, &agents, &project)
+}
+
+/// Asocia a una tarea el intento en curso que no tenía ninguna: se trabaja en ella en la
+/// sesión abierta, sin crear otro intento.
+#[tauri::command(async)]
+pub fn attempt_set_task(app: AppHandle, agents: State<'_, Agents>, project: String, attempt: i64, task: String) -> Result<(), String> {
+    let store = agents.attempts()?;
+    if store.get(attempt)?.project != project {
+        return Err("el intento no es de este proyecto".into());
+    }
+    let a = store.set_attempt_task(attempt, &task)?;
+    agents.refresh_attempt(&project, a);
+    let _ = export(&app, &agents, &project, ExportMode::Auto);
+    Ok(())
 }
 
 /// Decisión del usuario sobre la exportación: `overwrite` reemplaza el archivo en conflicto

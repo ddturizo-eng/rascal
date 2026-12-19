@@ -10,6 +10,7 @@ pub mod adapter;
 pub mod attempt;
 pub mod check;
 pub mod git;
+pub mod host;
 pub mod contained;
 pub mod editor;
 pub mod process;
