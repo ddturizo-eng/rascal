@@ -210,6 +210,12 @@ const SCHEMA: &[&str] = &[
     ALTER TABLE closures ADD COLUMN merged_into TEXT;
     ALTER TABLE closures ADD COLUMN merge_sha TEXT;
     ALTER TABLE closures ADD COLUMN merged_at INTEGER;",
+    // v5: estado marcado a mano en una tarea (bloqueada, hecha fuera de Rascal, descartada),
+    // por el usuario o por Claude. Se suma al derivado de los intentos (ver `task`).
+    "ALTER TABLE tasks ADD COLUMN mark TEXT;
+    ALTER TABLE tasks ADD COLUMN mark_note TEXT;
+    ALTER TABLE tasks ADD COLUMN mark_by TEXT;
+    ALTER TABLE tasks ADD COLUMN mark_at INTEGER;",
 ];
 
 pub struct Attempts {
@@ -351,6 +357,8 @@ impl Attempts {
         let base_commit = git::resolve_commit(&root, &base_ref)?;
         if let Some(task) = new.task.as_deref() {
             self.guard_new_attempt(&new.project, task)?;
+            // Volver a trabajar en la tarea quita lo marcado a mano (bloqueada, hecha, descartada).
+            self.conn.lock().unwrap().execute("UPDATE tasks SET mark = NULL, mark_note = NULL, mark_by = NULL, mark_at = NULL WHERE project = ?1 AND key = ?2", params![new.project, task]).map_err(db_err)?;
         }
         let prefix = slug(new.task.as_deref().unwrap_or("intento"));
         let id = {

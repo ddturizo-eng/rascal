@@ -19,7 +19,9 @@
         "minWidth": 960,
         "minHeight": 600,
         "transparent": true,
-        "theme": "Dark"
+        "theme": "Dark",
+        "zoomHotkeysEnabled": true,
+        "dragDropEnabled": false
       }
     ],
     "security": {

@@ -1,13 +1,21 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { GitBranch, Pencil, Play, Plus } from "lucide-react";
+import { Ban, CheckCheck, CircleDashed, FolderOpen, GitBranch, OctagonPause, Pencil, Play, Plus, Search, Sparkles } from "lucide-react";
 import { useCurrentProject } from "../projects";
-import { agentLabel, useAgents, type AgentKind, type Attempt } from "../agent/store";
+import { agentLabel, isOpen as sessionOpen, useAgents, type Attempt } from "../agent/store";
 import { ATTEMPT_STATE } from "../agent/AgentPanel";
 import { openPanel } from "../panels";
 
 /** Espejo de `rascal_core::task` (SPEC-001). */
-type TaskState = "pending" | "running" | "review" | "closed" | "blocked";
+type TaskState = "pending" | "ready" | "running" | "review" | "closed" | "blocked" | "done" | "discarded";
+type MarkState = "blocked" | "done" | "discarded";
+
+interface TaskMark {
+  state: MarkState;
+  note: string | null;
+  by: "user" | "claude";
+  at: number;
+}
 
 interface TaskAttempt {
   id: number;
@@ -26,6 +34,7 @@ interface Task {
   state: TaskState;
   attempts: TaskAttempt[];
   closedBy: string | null;
+  mark: TaskMark | null;
 }
 
 interface ExportStatus {
@@ -41,11 +50,79 @@ interface TaskBoard {
 
 const STATE_LABEL: Record<TaskState, string> = {
   pending: "Pendiente",
+  ready: "Preparada",
   running: "En ejecución",
   review: "En revisión",
   closed: "Cerrada",
   blocked: "Bloqueada",
+  done: "Hecha",
+  discarded: "Descartada",
 };
+
+/** Orden en la lista: lo que pide atención primero, lo terminado al final. */
+const STATE_ORDER: TaskState[] = ["review", "blocked", "running", "ready", "pending", "done", "closed", "discarded"];
+const isOpen = (s: TaskState) => s !== "closed" && s !== "done" && s !== "discarded";
+
+/** Estados que se marcan a mano; «Sin marca» vuelve al que dan los intentos. */
+const MARKS: { value: MarkState | "pending"; label: string; icon: typeof Ban; hint: string }[] = [
+  { value: "pending", label: "Sin marca", icon: CircleDashed, hint: "El estado lo dan sus intentos" },
+  { value: "blocked", label: "Bloqueada", icon: OctagonPause, hint: "Necesita algo de fuera: pide el motivo" },
+  { value: "done", label: "Hecha", icon: CheckCheck, hint: "Resuelta fuera de Rascal, sin intento ni check" },
+  { value: "discarded", label: "Descartada", icon: Ban, hint: "Ya no se hará" },
+];
+
+/** Cambiar el estado a mano: bloquear pide el motivo en línea. */
+function MarkBar({ task, onMark }: { task: Task; onMark: (state: MarkState | "pending", note?: string) => Promise<void> }) {
+  const current = task.mark?.state ?? "pending";
+  const [asking, setAsking] = useState(false);
+  const [note, setNote] = useState(task.mark?.note ?? "");
+  const [error, setError] = useState<string | null>(null);
+  const apply = (state: MarkState | "pending", n?: string) =>
+    onMark(state, n).then(
+      () => {
+        setAsking(false);
+        setError(null);
+      },
+      (e) => setError(String(e)),
+    );
+  return (
+    <div className="tk-mark">
+      <div className="tk-mark-opts" role="radiogroup" aria-label="Estado a mano">
+        {MARKS.map((m) => (
+          <button
+            key={m.value}
+            role="radio"
+            aria-checked={current === m.value}
+            data-value={m.value}
+            className={`tk-mark-opt ${current === m.value ? "on" : ""}`}
+            title={m.hint}
+            onClick={() => (m.value === "blocked" ? setAsking(true) : void apply(m.value))}
+          >
+            <m.icon size={12} /> {m.label}
+          </button>
+        ))}
+      </div>
+      {asking && (
+        <form
+          className="tk-mark-note"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void apply("blocked", note);
+          }}
+        >
+          <input autoFocus aria-label="Motivo del bloqueo" placeholder="¿Qué la bloquea?" value={note} onChange={(e) => setNote(e.target.value)} />
+          <button className="tb-btn primary" type="submit" disabled={!note.trim()}>
+            Bloquear
+          </button>
+          <button className="tb-btn" type="button" onClick={() => setAsking(false)}>
+            Cancelar
+          </button>
+        </form>
+      )}
+      {error && <span className="bad">{error}</span>}
+    </div>
+  );
+}
 
 const EXPORT_LABEL: Record<ExportStatus["state"], string> = {
   ok: "al día",
@@ -55,16 +132,7 @@ const EXPORT_LABEL: Record<ExportStatus["state"], string> = {
   paused: "en pausa",
 };
 
-const AGENT_KEY = "rascal.agent.kind";
 const POLL_MS = 2000;
-
-function preferredAgent(): AgentKind {
-  try {
-    return localStorage.getItem(AGENT_KEY) === "codex" ? "codex" : "claude";
-  } catch {
-    return "claude";
-  }
-}
 
 /** Título y criterio: para crear una tarea o editar una abierta. */
 function TaskForm({
@@ -157,7 +225,12 @@ export function TasksPanel() {
   const [creating, setCreating] = useState(false);
   const [editing, setEditing] = useState<number | null>(null);
   const [open, setOpen] = useState<number | null>(null);
-  const start = useAgents((s) => s.start);
+  const [showAll, setShowAll] = useState(false);
+  const [query, setQuery] = useState("");
+  const select = useAgents((s) => s.select);
+  const session = useAgents((s) => (project ? s.sessions[project] : undefined));
+  // Con una sesión abierta, la tarea se trabaja en ella; otro intento espera a cerrarla.
+  const busy = sessionOpen(session?.state) || session?.state.state === "starting" || session?.state.state === "stopping";
   const agentError = useAgents((s) => (project ? s.errors[project] : undefined));
 
   const projectRef = useRef(project);
@@ -192,41 +265,79 @@ export function TasksPanel() {
     apply(p, await invoke<TaskBoard>(cmd, { project: p, ...args }));
   };
 
-  const work = async (task: Task) => {
+  /** Propone la petición en Sesión: en la sesión abierta, o en un intento nuevo de la tarea. */
+  const work = (task: Task, fresh: boolean) => {
     if (!project) return;
     openPanel("session");
-    await start(project, "newAttempt", task.key, undefined, preferredAgent());
-    refresh();
+    useAgents.getState().askTask(project, task, fresh);
   };
 
-  const tasks = board?.tasks ?? [];
+  /** Intento preparado (por Claude o antes): se muestra en Sesión, listo para escribir. */
+  const openAttempt = async (a: TaskAttempt) => {
+    if (!project) return;
+    await select(project, a.id);
+    openPanel("session");
+  };
+
+  const all = board?.tasks ?? [];
+  const openCount = all.filter((t) => isOpen(t.state)).length;
+  const q = query.trim().toLowerCase();
+  const tasks = all
+    .filter((t) => showAll || isOpen(t.state) || t.id === open)
+    .filter((t) => !q || `${t.key} ${t.title} ${t.acceptance}`.toLowerCase().includes(q))
+    .sort((a, b) => STATE_ORDER.indexOf(a.state) - STATE_ORDER.indexOf(b.state) || a.id - b.id);
 
   return (
     <div className="tasks">
       <div className="ag-head">
-        <span className="ag-provider">{tasks.length ? `${tasks.length} tarea${tasks.length === 1 ? "" : "s"}` : ""}</span>
+        <div className="tk-filter" role="radiogroup" aria-label="Qué tareas mostrar">
+          <button role="radio" aria-checked={!showAll} className={!showAll ? "on" : ""} onClick={() => setShowAll(false)}>
+            Abiertas {openCount}
+          </button>
+          <button role="radio" aria-checked={showAll} className={showAll ? "on" : ""} onClick={() => setShowAll(true)}>
+            Todas {all.length}
+          </button>
+        </div>
         <span className="spacer" />
         <button className="tb-btn" onClick={() => setCreating((v) => !v)} disabled={!project}>
           <Plus size={12} /> Tarea
         </button>
       </div>
+      {all.length > 4 && (
+        <label className="tk-search">
+          <Search size={12} />
+          <input aria-label="Buscar tareas" placeholder="Buscar por clave, título o criterio" value={query} onChange={(e) => setQuery(e.target.value)} />
+        </label>
+      )}
       {board?.export && <ExportBar status={board.export} onAction={(action) => void call("tasks_export", { action }).catch((e) => setError(String(e)))} />}
       {creating && (
         <TaskForm submitLabel="Crear" onSubmit={(title, acceptance) => call("task_create", { title, acceptance })} onClose={() => setCreating(false)} />
       )}
       {(error || agentError) && <div className="ag-error">{error ?? agentError}</div>}
       <div className="tk-list">
-        {board && tasks.length === 0 && !creating && (
-          <div className="svc-empty">Sin tareas. Crea una con un título y un criterio de aceptación que se pueda comprobar.</div>
+        {board && all.length === 0 && !creating && (
+          <div className="svc-empty">
+            Sin tareas. Crea una con un título y un criterio de aceptación que se pueda comprobar, o pídeselo a Claude: ve las tareas del proyecto y puede crearlas.
+          </div>
+        )}
+        {board && all.length > 0 && tasks.length === 0 && (
+          <div className="svc-empty">{q ? "Ninguna tarea coincide." : `No hay tareas abiertas (${all.length - openCount} terminadas).`}</div>
         )}
         {tasks.map((t) => {
           const expanded = open === t.id;
           const last = t.attempts[t.attempts.length - 1];
+          const ready = last && (last.state === "ready" || last.state === "stopped") ? last : null;
+          const byClaude = t.mark?.by === "claude";
           return (
-            <div key={t.id} className={`tk-item ${expanded ? "on" : ""}`}>
+            <div key={t.id} className={`tk-item ${expanded ? "on" : ""} ${isOpen(t.state) ? "" : "done"}`} data-key={t.key}>
               <button className="tk-row" aria-expanded={expanded} onClick={() => setOpen(expanded ? null : t.id)}>
                 <code>{t.key}</code>
                 <span className="tk-title">{t.title}</span>
+                {byClaude && (
+                  <span className="tk-by" title={`Claude la marcó ${STATE_LABEL[t.state].toLowerCase()}${t.mark?.note ? `: ${t.mark.note}` : ""}`}>
+                    <Sparkles size={11} />
+                  </span>
+                )}
                 <span className={`tk-state s-${t.state}`}>{STATE_LABEL[t.state]}</span>
               </button>
               {expanded && editing === t.id && (
@@ -250,18 +361,50 @@ export function TasksPanel() {
                     </div>
                   )}
                   {t.closedBy && <div className="ag-check-closed">Cerrada con el intento {t.closedBy}.</div>}
-                  {t.state === "blocked" && last?.note && <div className="ag-check-note bad">{last.note}</div>}
+                  {t.mark && t.state !== "closed" && (
+                    <div className={`tk-mark-info ${t.mark.state === "blocked" ? "bad" : ""}`}>
+                      {t.mark.by === "claude" ? "Claude la marcó" : "Marcada"} {STATE_LABEL[t.mark.state].toLowerCase()}
+                      {t.mark.note ? `: ${t.mark.note}` : "."}
+                    </div>
+                  )}
+                  {t.state === "blocked" && !t.mark && last?.note && <div className="ag-check-note bad">{last.note}</div>}
+                  {t.state !== "closed" && (
+                    <MarkBar
+                      key={`${t.id}-${t.mark?.state ?? "pending"}`}
+                      task={t}
+                      onMark={(state, note) => call("task_mark", { id: t.id, state, note: note ?? null })}
+                    />
+                  )}
                   {t.state !== "closed" && (
                     <div className="tk-actions">
+                      {ready && (
+                        <button className="tb-btn primary" onClick={() => void openAttempt(ready)} title={`Muestra el intento ${ready.name} en Sesión: escribe para abrir su sesión`}>
+                          <FolderOpen size={12} /> Abrir {ready.name}
+                        </button>
+                      )}
                       {/* Empezar es la acción principal de una tarea nueva; con intentos, lo principal
                           ocurre en Sesión y «Nuevo intento» se ve igual que allí. */}
-                      <button
-                        className={`tb-btn ${t.attempts.length ? "" : "primary"}`}
-                        onClick={() => void work(t)}
-                        title="Crea un intento de esta tarea (worktree y rama propios) y abre su sesión"
+                      {!t.attempts.length && (
+                        <button
+                          className={`tb-btn ${ready ? "" : "primary"}`}
+                          onClick={() => work(t, false)}
+                          title={
+                            busy
+                              ? `Propone la petición en la sesión abierta (${session?.attempt?.name ?? "intento actual"}); al enviarla, el intento pasa a ser de ${t.key}`
+                              : "Propone la petición en Sesión; al enviarla se crea el intento (rama y worktree propios)"
+                          }
+                        >
+                          <Play size={12} /> {busy ? "Pedir en la sesión" : "Empezar"}
+                        </button>
+                      )}
+                      {(t.attempts.length > 0 || busy) && <button
+                        className="tb-btn"
+                        onClick={() => work(t, true)}
+                        disabled={busy}
+                        title={busy ? "Cierra la sesión abierta para empezar otro intento" : "Propone la petición en un intento nuevo de esta tarea (rama y worktree propios)"}
                       >
-                        {t.attempts.length ? <GitBranch size={12} /> : <Play size={12} />} {t.attempts.length ? "Nuevo intento" : "Empezar"}
-                      </button>
+                        <GitBranch size={12} /> Nuevo intento
+                      </button>}
                       <button className="tb-btn" onClick={() => setEditing(t.id)}>
                         <Pencil size={12} /> Editar
                       </button>

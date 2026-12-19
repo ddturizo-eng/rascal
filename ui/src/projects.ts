@@ -15,12 +15,20 @@ export interface Project {
 
 /** `isolated`: solo la configuración del proyecto; `user`: también plugins, hooks y skills del usuario. */
 export type ClaudeProfile = "isolated" | "user";
-/** `default`: pide permiso para todo; `acceptEdits`: edita el worktree sin preguntar. */
-export type ClaudeMode = "default" | "acceptEdits";
+/**
+ * `default` (Manual): pide permiso para todo; `acceptEdits`: edita el worktree sin preguntar;
+ * `plan`: solo lee y propone; `auto`: Claude Code decide qué pide permiso; `bypassPermissions`:
+ * acceso completo, nada pide permiso.
+ */
+export type ClaudeMode = "default" | "acceptEdits" | "plan" | "auto" | "bypassPermissions";
 
 export interface ClaudeOptions {
   profile: ClaudeProfile;
   permissionMode: ClaudeMode;
+  /** Alias (`opus`, `sonnet`…) o id completo. Sin él: el de la cuenta. */
+  model?: string | null;
+  /** Esfuerzo (`low`, `medium`, `high`, `xhigh`, `max`). Sin él: el de la configuración. */
+  effort?: string | null;
 }
 
 export const CLAUDE_DEFAULTS: ClaudeOptions = { profile: "isolated", permissionMode: "default" };
