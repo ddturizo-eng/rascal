@@ -1,11 +1,14 @@
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { AgentMarkdown } from "./Markdown";
 import { invoke } from "@tauri-apps/api/core";
-import { Code, FileDiff, FilePen, GitBranch, Play, Plus, Power, SendHorizontal, ShieldAlert, SlidersHorizontal, Sparkles, Square, TerminalSquare, Wrench } from "lucide-react";
+import { ArrowDown, Check, ChevronRight, Code, Layers, Copy, FileDiff, FilePen, GitBranch, Play, Plus, Power, ShieldAlert, SlidersHorizontal, Square, TerminalSquare, Wrench } from "lucide-react";
 import { CLAUDE_DEFAULTS, setClaudeOptions, useCurrentProject, useProjectList, type ClaudeOptions } from "../projects";
 import { CheckBar } from "./CheckBar";
+import { TaskStrip } from "./TaskStrip";
+import { ReadingMenu, readingStyle, useReading } from "./Reading";
+import { AGENT_KEY, Composer, StartView, continuable, hasPasted, preferredAgent, taskRequest, useBranches, withAttachments, type Attachment } from "./Composer";
+import { SessionPickers, useModelSelection } from "./SessionPickers";
 import {
-  AGENT_LABEL,
   agentLabel,
   isOpen,
   stateLabel,
@@ -22,7 +25,6 @@ import {
   type Review,
 } from "./store";
 
-const AGENT_KEY = "rascal.agent.kind";
 // CodeMirror solo se carga al abrir el primer diff.
 const DiffViewer = lazy(() => import("./DiffViewer").then((m) => ({ default: m.DiffViewer })));
 
@@ -67,7 +69,28 @@ function relative(path: string, root: string | undefined) {
   return p.toLowerCase().startsWith(r.toLowerCase() + "/") ? p.slice(r.length + 1) : path;
 }
 
-function ItemRow({ item, root }: { item: Item; root?: string }) {
+/** Copia al portapapeles y lo confirma un momento en el propio botón. */
+function CopyButton({ text, label }: { text: string; label: string }) {
+  const [done, setDone] = useState(false);
+  useEffect(() => {
+    if (!done) return;
+    const t = setTimeout(() => setDone(false), 1200);
+    return () => clearTimeout(t);
+  }, [done]);
+  return (
+    <button
+      type="button"
+      className="tb-btn icon ag-tool-copy"
+      title={done ? "Copiado" : label}
+      aria-label={done ? "Copiado" : label}
+      onClick={() => void navigator.clipboard.writeText(text).then(() => setDone(true), () => undefined)}
+    >
+      {done ? <Check size={12} /> : <Copy size={12} />}
+    </button>
+  );
+}
+
+function ItemRowView({ item, root }: { item: Item; root?: string }) {
   if (item.kind === "user") return <div className="ag-msg from-user">{item.text.trim()}</div>;
   if (item.kind === "agent")
     return <div className="ag-msg from-agent md">{item.text.trim() ? <AgentMarkdown text={item.text.trim()} /> : "…"}</div>;
@@ -76,18 +99,102 @@ function ItemRow({ item, root }: { item: Item; root?: string }) {
   const failed =
     ["failed", "declined", "unconfirmed"].includes(item.status) || (item.exitCode != null && item.exitCode !== 0);
   const Icon = item.kind === "command" ? TerminalSquare : item.kind === "tool" ? Wrench : FilePen;
+  // El resumen se corta con elipsis; desplegado, el comando entero se lee, se ajusta y se copia.
+  const command = item.kind !== "fileChange" ? item.command?.trim() : undefined;
   return (
     <details className={`ag-tool ${failed ? "bad" : ""}`} open={running}>
       <summary>
         <Icon size={13} />
-        <code title={item.kind === "fileChange" ? item.text : undefined}>
+        <code title={item.kind === "fileChange" ? item.text : item.command}>
           {item.kind === "fileChange" ? relative(item.text.split("\n")[0], root) || "Cambios de archivos" : item.command}
         </code>
         <span className="ag-tool-state">
           {running ? "en curso" : item.exitCode != null ? `código ${item.exitCode}` : (TOOL_STATUS[item.status] ?? item.status)}
         </span>
       </summary>
-      {item.text && item.kind !== "fileChange" && <pre>{item.text}</pre>}
+      {command && (
+        <div className="ag-tool-cmd">
+          <pre>{command}</pre>
+          <CopyButton text={command} label="Copiar el comando" />
+        </div>
+      )}
+      {item.text && item.kind !== "fileChange" && <pre className="ag-tool-out">{item.text}</pre>}
+    </details>
+  );
+}
+
+/**
+ * Solo se vuelve a pintar la fila que cambia. Se compara por valor: un evento de sesión trae
+ * todos los elementos como objetos nuevos aunque no hayan cambiado, y cada uno re-parsearía
+ * su Markdown.
+ */
+const ItemRow = memo(
+  ItemRowView,
+  (a, b) =>
+    a.root === b.root &&
+    (a.item === b.item ||
+      (a.item.id === b.item.id &&
+        a.item.kind === b.item.kind &&
+        a.item.status === b.item.status &&
+        a.item.text === b.item.text &&
+        a.item.command === b.item.command &&
+        a.item.exitCode === b.item.exitCode)),
+);
+
+const isTool = (i: Item) => i.kind === "command" || i.kind === "tool" || i.kind === "fileChange";
+const toolFailed = (i: Item) => ["failed", "declined", "unconfirmed"].includes(i.status) || (i.exitCode != null && i.exitCode !== 0);
+
+/** A partir de cuántas acciones seguidas (sin texto entre ellas) se agrupan. */
+export const GROUP_MIN = 3;
+
+type Row = { kind: "item"; item: Item } | { kind: "group"; items: Item[] };
+
+/** Agrupa las rachas de acciones seguidas para que no empujen la respuesta fuera de la vista. */
+function rowsOf(items: Item[]): Row[] {
+  const out: Row[] = [];
+  let run: Item[] = [];
+  const flush = () => {
+    if (run.length >= GROUP_MIN) out.push({ kind: "group", items: run });
+    else for (const item of run) out.push({ kind: "item", item });
+    run = [];
+  };
+  for (const i of items) {
+    if (isTool(i)) run.push(i);
+    else {
+      flush();
+      out.push({ kind: "item", item: i });
+    }
+  }
+  flush();
+  return out;
+}
+
+/**
+ * Racha de acciones en una fila plegable: «N acciones», cuántas fallaron (siempre a la vista,
+ * en rojo) y la última. Abierta mientras alguna está en curso.
+ */
+function ToolGroup({ items, root }: { items: Item[]; root?: string }) {
+  const running = items.some((i) => i.status === "inProgress");
+  const failed = items.filter(toolFailed).length;
+  const last = items[items.length - 1];
+  const lastText = last.kind === "fileChange" ? relative(last.text.split("\n")[0], root) : (last.command ?? "");
+  return (
+    <details className={`ag-tool-group ${failed ? "bad" : ""}`} open={running}>
+      <summary>
+        <ChevronRight size={13} className="ag-group-chev" />
+        <Layers size={13} />
+        <span className="ag-group-count">{items.length} acciones</span>
+        {failed > 0 && <span className="ag-group-failed">· {failed === 1 ? "1 falló" : `${failed} fallaron`}</span>}
+        {running && <span className="ag-tool-state">· en curso</span>}
+        <code className="ag-group-last" title={lastText}>
+          {lastText}
+        </code>
+      </summary>
+      <div className="ag-group-items">
+        {items.map((i) => (
+          <ItemRow key={i.id} item={i} root={root} />
+        ))}
+      </div>
     </details>
   );
 }
@@ -156,141 +263,78 @@ function selectable(a: Attempt) {
   return a.state !== "failed" && a.state !== "creating";
 }
 
-/** Barra del intento: selector, rama, base y estado del worktree, con la lista de cambios a pedido. */
-function AttemptBar({
+/**
+ * Intento en la cabecera: selector y su estado, una sola vez. Rama, base y worktree van en el
+ * `title` (la rama también se ve en la píldora del compositor).
+ */
+function AttemptPick({
   attempt,
   attempts,
   locked,
-  review,
-  openFile,
-  onReview,
   onSelect,
   onRefresh,
-  onOpenFile,
-  onOpenEditor,
 }: {
   attempt: Attempt;
   attempts: Attempt[];
   /** Hay sesión abierta: no se cambia de intento hasta cerrarla. */
   locked: boolean;
-  review: Review | null;
-  /** Archivo abierto en el visor de diff. */
-  openFile: string | null;
-  onReview: () => void;
   onSelect: (id: number) => void;
   onRefresh: () => void;
-  onOpenFile: (path: string) => void;
-  onOpenEditor: () => void;
 }) {
   // La lista puede ir por detrás de la vista (intento recién creado): el actual siempre está.
   const options = attempts.some((a) => a.id === attempt.id) ? attempts : [attempt, ...attempts];
+  const where = `Rama ${attempt.branch}, desde ${attempt.baseRef} · ${attempt.baseCommit.slice(0, 7)}\nWorktree: ${attempt.worktree}`;
   return (
-    <div className="ag-attempt">
-      <div className="ag-attempt-row" title={attempt.worktree}>
-        <GitBranch size={12} />
-        <select
-          className="ag-attempt-pick"
-          value={attempt.id}
-          disabled={locked}
-          aria-label="Intento"
-          title={locked ? "Cierra la sesión o espera al check para cambiar de intento" : "Cambiar de intento"}
-          onFocus={onRefresh}
-          onChange={(e) => onSelect(Number(e.target.value))}
-        >
-          {options.map((a) => (
-            <option key={a.id} value={a.id} disabled={!selectable(a)}>
-              {a.name}
-              {a.task ? ` · ${a.task}` : ""} · {ATTEMPT_STATE[a.state]}
-            </option>
-          ))}
-        </select>
-        <code>{attempt.branch}</code>
-        <span className="ag-attempt-base">
-          desde {attempt.baseRef} · {attempt.baseCommit.slice(0, 7)}
-        </span>
-        <span className={`ag-attempt-state s-${attempt.state}`}>{ATTEMPT_STATE[attempt.state]}</span>
-        <span className="spacer" />
-        {attempt.state !== "failed" && attempt.state !== "creating" && (
-          <button
-            className="tb-btn icon"
-            onClick={onOpenEditor}
-            aria-label="Abrir el intento en VS Code"
-            title={`Abrir el worktree del intento en VS Code: ${attempt.worktree}`}
-          >
-            <Code size={14} />
-          </button>
-        )}
-        <button className="tb-btn" onClick={onReview} title="Archivos cambiados frente a la base, con la huella del estado revisable">
-          <FileDiff size={12} /> Cambios
-        </button>
-      </div>
-      {review && (
-        <div className="ag-review">
-          {review.files.length === 0 ? (
-            <div className="ag-notice">Sin cambios frente a la base.</div>
-          ) : (
-            review.files.map((f) => (
-              <button
-                key={f.path}
-                className={`ag-review-file k-${f.kind} ${openFile === f.path ? "on" : ""}`}
-                title="Ver el diff de este archivo"
-                onClick={() => onOpenFile(f.path)}
-              >
-                <span className="mark">{CHANGE_MARK[f.kind]}</span>
-                <code>{f.path}</code>
-                {f.binary && <span className="ag-attempt-base">binario</span>}
-              </button>
-            ))
-          )}
-          <div className="ag-attempt-base" title={review.fingerprint}>
-            huella {review.fingerprint.slice(0, 12)}
-          </div>
-        </div>
-      )}
-    </div>
-  );
-}
-
-/** Formulario breve para un intento nuevo: agente, tarea y base opcionales. */
-function NewAttemptForm({ onCreate, onClose }: { onCreate: (task: string, base: string, agent: AgentKind) => void; onClose: () => void }) {
-  const [task, setTask] = useState("");
-  const [base, setBase] = useState("");
-  const [agent, setAgent] = useState<AgentKind>(() => {
-    try {
-      return localStorage.getItem(AGENT_KEY) === "codex" ? "codex" : "claude";
-    } catch {
-      return "claude";
-    }
-  });
-  return (
-    <form
-      className="ag-new"
-      onSubmit={(e) => {
-        e.preventDefault();
-        try {
-          localStorage.setItem(AGENT_KEY, agent);
-        } catch {
-          /* ignorar */
-        }
-        onCreate(task.trim(), base.trim(), agent);
-      }}
-    >
-      <select value={agent} onChange={(e) => setAgent(e.target.value as AgentKind)} aria-label="Agente" title="El agente queda fijo para este intento">
-        {(Object.keys(AGENT_LABEL) as AgentKind[]).map((k) => (
-          <option key={k} value={k}>
-            {AGENT_LABEL[k]}
+    <span className="ag-attempt-pick-wrap" title={where}>
+      <GitBranch size={12} />
+      <select
+        className="ag-attempt-pick"
+        value={attempt.id}
+        disabled={locked}
+        aria-label="Intento"
+        title={`${where}\n${locked ? "Cierra la sesión o espera al check para cambiar de intento" : "Cambiar de intento"}`}
+        onFocus={onRefresh}
+        onChange={(e) => onSelect(Number(e.target.value))}
+      >
+        {options.map((a) => (
+          <option key={a.id} value={a.id} disabled={!selectable(a)}>
+            {a.name}
+            {a.task ? ` · ${a.task}` : ""}
+            {/* El estado del actual va en su chip; en la lista ayuda a elegir. */}
+            {a.id === attempt.id ? "" : ` · ${ATTEMPT_STATE[a.state]}`}
           </option>
         ))}
       </select>
-      <input autoFocus placeholder="Tarea (opcional, p. ej. AVE-124)" value={task} onChange={(e) => setTask(e.target.value)} />
-      <input placeholder="Base (HEAD)" value={base} onChange={(e) => setBase(e.target.value)} />
-      <button className="tb-btn primary" type="submit">
-        <Sparkles size={12} /> Crear y abrir
-      </button>
-      <button className="tb-btn" type="button" onClick={onClose}>
-        Cerrar
-      </button>
-    </form>
+      {/* Con la sesión abierta, el estado del agente («Lista», «Trabajando») ya lo dice. */}
+      {attempt.state !== "active" && <span className={`ag-attempt-state s-${attempt.state}`}>{ATTEMPT_STATE[attempt.state]}</span>}
+    </span>
+  );
+}
+
+/** Archivos cambiados frente a la base, a pedido desde «Cambios». */
+function ReviewList({ review, openFile, onOpenFile }: { review: Review; openFile: string | null; onOpenFile: (path: string) => void }) {
+  return (
+    <div className="ag-review">
+      {review.files.length === 0 ? (
+        <div className="ag-notice">Sin cambios frente a la base.</div>
+      ) : (
+        review.files.map((f) => (
+          <button
+            key={f.path}
+            className={`ag-review-file k-${f.kind} ${openFile === f.path ? "on" : ""}`}
+            title="Ver el diff de este archivo"
+            onClick={() => onOpenFile(f.path)}
+          >
+            <span className="mark">{CHANGE_MARK[f.kind]}</span>
+            <code>{f.path}</code>
+            {f.binary && <span className="ag-attempt-base">binario</span>}
+          </button>
+        ))
+      )}
+      <div className="ag-attempt-base" title={review.fingerprint}>
+        huella {review.fingerprint.slice(0, 12)}
+      </div>
+    </div>
   );
 }
 
@@ -325,15 +369,6 @@ function ClaudeSettingsForm({
       >
         <option value="isolated">Configuración aislada</option>
         <option value="user">Con mi configuración (plugins, hooks, skills)</option>
-      </select>
-      <select
-        value={opts.permissionMode}
-        onChange={(e) => setOpts({ ...opts, permissionMode: e.target.value as ClaudeOptions["permissionMode"] })}
-        aria-label="Permisos de Claude Code"
-        title="Los comandos siempre piden permiso: en Windows no hay sandbox"
-      >
-        <option value="default">Pedir permiso para todo</option>
-        <option value="acceptEdits">Editar sin preguntar, comandos sí</option>
       </select>
       <span className="ag-settings-hint">{error ?? (sessionOpen ? "Vale desde la próxima sesión." : "Vale al abrir la sesión.")}</span>
       <button type="submit" className="tb-btn primary">
@@ -436,11 +471,24 @@ export function AgentPanel() {
   const projects = useProjectList();
   const project = useCurrentProject((s) => s.id);
   const [draft, setDraft] = useState("");
+  const [task, setTask] = useState<string | null>(null);
+  const readWidth = useReading((s) => s.width);
+  const readSize = useReading((s) => s.size);
+  const [agentKind, setAgentKind] = useState<AgentKind>(preferredAgent);
+  const branches = useBranches(project);
+  const [base, setBase] = useState("");
+  // La base por defecto es la rama actual del checkout principal.
+  useEffect(() => setBase(branches[0] ?? ""), [project, branches[0]]);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const [attachments, setAttachments] = useState<Attachment[]>([]);
+  // Peticiones escritas mientras Claude trabaja: se envían al terminar el turno, en orden.
+  const [queues, setQueues] = useState<Record<string, string[]>>({});
+  const fresh = useAgents((s) => (project ? !!s.fresh[project] : false));
+  const pending = useAgents((s) => (project ? s.pending[project] : undefined));
   const session = useAgents((s) => (project ? s.sessions[project] : undefined));
   const error = useAgents((s) => (project ? s.errors[project] : undefined));
-  const { start, send, decide, cancel, stop, review: loadReview, list: listAttempts, select: selectAttempt } = useAgents.getState();
+  const { start, decide, cancel, stop, review: loadReview, list: listAttempts, select: selectAttempt } = useAgents.getState();
   const [attempts, setAttempts] = useState<Attempt[]>([]);
-  const [creating, setCreating] = useState(false);
   const [settings, setSettings] = useState(false);
   const [account, setAccount] = useState<Account | null>(null);
   const [accountError, setAccountError] = useState<string | null>(null);
@@ -491,9 +539,25 @@ export function AgentPanel() {
     }
     setReview(await loadReview(project));
   };
+  // Chips de Tarea y Check en la cabecera. El check se despliega solo cuando hay algo que hacer
+  // con él (sin sesión: revisar, ejecutar, aprobar, integrar); con la sesión trabajando, plegado.
+  // Lo que elija el usuario manda hasta que cambie el intento o su estado.
+  const [taskHost, setTaskHost] = useState<HTMLSpanElement | null>(null);
+  const [checkHost, setCheckHost] = useState<HTMLSpanElement | null>(null);
+  const [taskOpen, setTaskOpen] = useState(false);
+  const [checkPref, setCheckPref] = useState<boolean | null>(null);
+  useEffect(() => setTaskOpen(false), [project, attempt?.id]);
+  useEffect(() => setCheckPref(null), [project, attempt?.id, attempt?.state]);
+  const checkOpen = checkPref ?? (!!attempt && attempt.state !== "active");
+
   const listRef = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
-
+  // Lejos del final (leyendo algo anterior) y si entró contenido desde entonces.
+  const [away, setAway] = useState(false);
+  const [unseen, setUnseen] = useState(false);
+  // Durante el desplazamiento suave de «Ir al final» los eventos de scroll intermedios no
+  // cuentan como «el usuario subió».
+  const jumping = useRef(false);
 
   const state = session?.state;
   const items = session?.items ?? [];
@@ -502,17 +566,174 @@ export function AgentPanel() {
 
   useLayoutEffect(() => {
     const el = listRef.current;
-    if (el && stick.current) el.scrollTop = el.scrollHeight;
-  }, [items.length, lastText, approvals.length, project]);
+    if (!el) return;
+    if (stick.current) el.scrollTop = el.scrollHeight;
+    else setUnseen(true);
+  }, [items.length, lastText, approvals.length]);
+  // Otro proyecto: su conversación empieza abajo y sin aviso pendiente.
+  useLayoutEffect(() => {
+    stick.current = true;
+    setAway(false);
+    setUnseen(false);
+    const el = listRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [project]);
+
+  const toEnd = () => {
+    const el = listRef.current;
+    if (!el) return;
+    const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
+    jumping.current = !still;
+    el.scrollTo({ top: el.scrollHeight, behavior: still ? "auto" : "smooth" });
+    stick.current = true;
+    setAway(false);
+    setUnseen(false);
+  };
+
+  // Lectores de pantalla: la lista no anuncia cada fragmento del streaming; esta región dice
+  // la respuesta completa al terminar el turno, cada aprobación que llega y los fallos.
+  const [announce, setAnnounce] = useState("");
+  const turnStart = useRef<number | null>(null);
+  const seenApprovals = useRef(approvals.length);
+  useEffect(() => {
+    const busy = state?.state === "running";
+    if (busy && turnStart.current === null) turnStart.current = items.length;
+    if (!busy && turnStart.current !== null) {
+      const said = items
+        .slice(turnStart.current)
+        .filter((i) => i.kind === "agent" && i.text.trim())
+        .map((i) => i.text.trim())
+        .join("\n\n");
+      turnStart.current = null;
+      if (state?.state === "failed") setAnnounce(`El turno falló: ${state.error}`);
+      else if (said) setAnnounce(`${label}: ${said}`);
+    }
+  }, [state?.state]);
+  useEffect(() => {
+    const a = approvals[approvals.length - 1];
+    if (approvals.length > seenApprovals.current && a) setAnnounce(approvalTitle(agentLabel(attempt?.agent), a));
+    seenApprovals.current = approvals.length;
+  }, [approvals.length]);
+  useEffect(() => {
+    turnStart.current = null;
+    seenApprovals.current = approvals.length;
+    setAnnounce("");
+  }, [project]);
 
   const open = isOpen(state);
   const running = state?.state === "running";
   const canStart = !open && state?.state !== "starting" && state?.state !== "stopping";
 
-  const submit = async () => {
-    if (!project || !draft.trim() || state?.state !== "idle") return;
-    if (await send(project, draft)) setDraft("");
+  // Modo «intento nuevo»: pedido por el usuario o porque no hay un intento que seguir.
+  const newMode = !open && (fresh || !continuable(attempt));
+  // Un intento cerrado (o fallido) sigue a la vista con su check, su integración y su
+  // conversación hasta que el usuario pida uno nuevo; enviar sí empieza otro.
+  const showAttempt = !!attempt && (open || !fresh) && (!newMode || attempt.state === "closed" || attempt.state === "failed");
+  const startNew = () => {
+    if (!project || open) return;
+    useAgents.getState().setFresh(project, true);
+    inputRef.current?.focus();
   };
+
+  const savedClaude = { ...CLAUDE_DEFAULTS, ...projects.find((p) => p.id === project)?.claude };
+  const usesClaude = (newMode ? agentKind : (attempt?.agent ?? agentKind)) === "claude";
+  const selection = useModelSelection(usesClaude ? project : null, session, savedClaude);
+  const problem = usesClaude ? selection.problem : null;
+  const queue = (project && queues[project]) || [];
+
+  const attachFiles = async () => {
+    const root = (!newMode && attempt?.worktree) || projects.find((p) => p.id === project)?.root;
+    const { open: pickFiles } = await import("@tauri-apps/plugin-dialog");
+    const picked = await pickFiles({ multiple: true, directory: false, defaultPath: root ?? undefined, title: "Adjuntar archivos como contexto" });
+    const paths = (Array.isArray(picked) ? picked : picked ? [picked] : []).map((f) => {
+      // Dentro del worktree o del proyecto, ruta relativa: es la que Claude ve.
+      const norm = f.replace(/\\/g, "/");
+      const base = root?.replace(/\\/g, "/").replace(/\/$/, "");
+      return base && norm.toLowerCase().startsWith(base.toLowerCase() + "/") ? norm.slice(base.length + 1) : f;
+    });
+    const have = new Set(attachments.map((a) => (a.kind === "file" ? a.path : "")));
+    setAttachments([...attachments, ...paths.filter((p) => !have.has(p)).map((path) => ({ kind: "file" as const, path }))]);
+    inputRef.current?.focus();
+  };
+
+  // Tareas → Empezar: la petición se propone aquí. Con una sesión abierta (o un intento que
+  // sigue), en ese intento; si no, en un intento nuevo de la tarea.
+  const taskAsk = useAgents((s) => (project ? s.taskAsk[project] : undefined));
+  useEffect(() => {
+    if (!project || !taskAsk) return;
+    const ask = useAgents.getState().takeTaskAsk(project);
+    if (!ask) return;
+    const here = !ask.fresh && (open || (!fresh && continuable(attempt)));
+    if (!here) useAgents.getState().setFresh(project, true);
+    setTask(here && attempt?.task ? null : ask.task.key);
+    setDraft((d) => (d.trim() ? `${d.trim()}\n\n${taskRequest(ask.task)}` : taskRequest(ask.task)));
+    requestAnimationFrame(() => inputRef.current?.focus());
+  }, [project, taskAsk?.at]);
+
+  const submit = async () => {
+    if (!project || (!draft.trim() && !hasPasted(attachments)) || problem) return;
+    // Una tarea elegida para el intento en curso: el intento pasa a ser suyo antes de enviar.
+    if (!newMode && task && attempt && !attempt.task) {
+      try {
+        await invoke("attempt_set_task", { project, attempt: attempt.id, task });
+      } catch (e) {
+        useAgents.setState((s) => ({ errors: { ...s.errors, [project]: String(e) } }));
+        return;
+      }
+    }
+    if (!newMode && task) setTask(null);
+    const text = withAttachments(draft, attachments, newMode ? null : (attempt?.baseRef ?? null));
+    // Con un turno en curso, la petición espera en cola.
+    if (running) {
+      const p = project;
+      setQueues((q) => ({ ...q, [p]: [...(q[p] ?? []), text] }));
+      setDraft("");
+      setAttachments([]);
+      return;
+    }
+    setAttachments([]);
+    const opts = { base, task: task ?? undefined, agent: agentKind };
+    if (newMode) {
+      try {
+        localStorage.setItem(AGENT_KEY, agentKind);
+      } catch {
+        /* ignorar */
+      }
+      // `ask` decide por el modo del store: lo alineamos con lo que muestra el compositor.
+      useAgents.getState().setFresh(project, true);
+    }
+    setDraft("");
+    const ok = await useAgents.getState().ask(project, text, opts);
+    if (ok) {
+      if (newMode) setTask(null);
+    } else {
+      setDraft(useAgents.getState().takePending(project) ?? text);
+    }
+  };
+
+  // Al terminar el turno sale la siguiente petición de la cola. Si la sesión cae, la cola
+  // vuelve al compositor para no perderla.
+  useEffect(() => {
+    if (!project || !queue.length) return;
+    const p = project;
+    if (state?.state === "idle") {
+      const [next, ...rest] = queue;
+      setQueues((q) => ({ ...q, [p]: rest }));
+      void useAgents.getState().ask(p, next, { base, agent: agentKind });
+    } else if (state?.state === "failed" || state?.state === "stopped" || state?.state === "closed") {
+      setQueues((q) => ({ ...q, [p]: [] }));
+      setDraft((d) => [d, ...queue].filter((s) => s.trim()).join("\n\n"));
+    }
+  }, [project, state?.state, queue.length]);
+
+  // Si la sesión no llega a abrirse, la petición vuelve al compositor.
+  useEffect(() => {
+    if (!project || pending === undefined) return;
+    if (state?.state === "failed" || state?.state === "blocked") {
+      const back = useAgents.getState().takePending(project);
+      if (back !== undefined) setDraft((d) => d || back);
+    }
+  }, [project, pending, state?.state]);
 
   const onCancel = () => {
     if (!project) return;
@@ -522,7 +743,8 @@ export function AgentPanel() {
 
   return (
     <div className="agent">
-      <div className="ag-head">
+      <div className={`ag-head ${canStart && attempt && showAttempt ? "stacked" : ""}`}>
+        <div className="ag-head-main">
         <span className="ag-provider" title={attempt?.agent === "claude" && account?.plan ? `Claude Code · plan ${account.plan}` : undefined}>
           {label}
         </span>
@@ -530,45 +752,85 @@ export function AgentPanel() {
         <span className="ag-state" title={state?.state === "failed" ? state.error : state?.state === "blocked" ? state.reason : undefined}>
           {stateLabel(state)}
         </span>
-        {session?.limits && <LimitsMeter limits={session.limits} />}
-        {session?.lastTurn && <TurnMeter stats={session.lastTurn} sessionCost={session.sessionCostUsd} />}
+        {attempt && showAttempt && (
+          <>
+            <AttemptPick
+              attempt={attempt}
+              attempts={attempts}
+              locked={!canStart || attempt.state === "checking"}
+              onSelect={(id) => project && void selectAttempt(project, id)}
+              onRefresh={refreshAttempts}
+            />
+            {/* Tarea y Check se pintan aquí por portal; su detalle se despliega debajo. */}
+            <span className="ag-head-slot" ref={setTaskHost} />
+            <span className="ag-head-slot" ref={setCheckHost} />
+          </>
+        )}
         <span className="spacer" />
+        {(session?.limits || session?.lastTurn) && (
+          <span className="ag-head-usage">
+            {session?.limits && <LimitsMeter limits={session.limits} />}
+            {session?.lastTurn && <TurnMeter stats={session.lastTurn} sessionCost={session.sessionCostUsd} />}
+          </span>
+        )}
+        </div>
+        <div className="ag-head-actions">
+        {attempt && showAttempt && attempt.state !== "failed" && attempt.state !== "creating" && (
+          <button
+            className="tb-btn icon"
+            onClick={() => project && void useAgents.getState().openEditor(project, attempt.id)}
+            aria-label="Abrir el intento en VS Code"
+            title={`Abrir el worktree del intento en VS Code: ${attempt.worktree}`}
+          >
+            <Code size={14} />
+          </button>
+        )}
+        {attempt && showAttempt && (
+          <button
+            className={`tb-btn ${review ? "on" : ""}`}
+            onClick={() => void toggleReview()}
+            aria-expanded={!!review}
+            title="Archivos cambiados frente a la base, con la huella del estado revisable"
+          >
+            <FileDiff size={12} /> Cambios
+          </button>
+        )}
         {running && (
           <button className="tb-btn" onClick={onCancel} title="Detiene el turno y todos sus procesos">
             <Square size={12} /> Cancelar
           </button>
         )}
+        <ReadingMenu />
         <button
           className={`tb-btn icon ${settings ? "on" : ""}`}
           disabled={!project}
           title="Opciones de Claude Code en este proyecto"
           aria-label="Opciones de Claude Code"
-          onClick={() => {
-            setSettings((v) => !v);
-            setCreating(false);
-          }}
+          onClick={() => setSettings((v) => !v)}
         >
           <SlidersHorizontal size={13} />
         </button>
         {canStart ? (
           <>
             <button
-              className="tb-btn"
+              className={`tb-btn ${newMode ? "on" : ""}`}
               disabled={!project}
-              title="Worktree y rama nuevos desde una base"
-              onClick={() => {
-                setCreating((c) => !c);
-                setSettings(false);
-              }}
+              title="Empezar en una rama nueva: escribe la petición abajo y envía"
+              onClick={startNew}
             >
               <GitBranch size={12} /> Nuevo intento
             </button>
-            {attempt && attempt.state !== "closed" && session?.canResume && state?.state !== "blocked" && (
-              <button className="tb-btn" title="Mismo worktree, conversación sin el contexto anterior" onClick={() => project && void start(project, "newThread")}>
-                <Plus size={12} /> Nueva conversación
+            {attempt && attempt.state !== "closed" && !newMode && session?.canResume && state?.state !== "blocked" && (
+              <button
+                className="tb-btn icon"
+                aria-label="Nueva conversación"
+                title="Nueva conversación: mismo worktree, sin el contexto anterior"
+                onClick={() => project && void start(project, "newThread")}
+              >
+                <Plus size={13} />
               </button>
             )}
-            {attempt && attempt.state !== "closed" && (
+            {attempt && attempt.state !== "closed" && !newMode && (
               <button className="tb-btn" disabled={!project || attempt.state === "checking"} onClick={() => project && void start(project, session?.canResume ? "resume" : "newThread")}>
                 <Play size={12} /> {state?.state === "blocked" ? "Reintentar" : session?.canResume ? "Reanudar" : "Abrir sesión"}
               </button>
@@ -579,6 +841,7 @@ export function AgentPanel() {
             <Power size={13} />
           </button>
         )}
+        </div>
       </div>
 
       {(!attempt || attempt.agent === "claude") && <AccountBar account={account} error={accountError} onRecheck={checkAccount} />}
@@ -593,82 +856,117 @@ export function AgentPanel() {
           }}
         />
       )}
-      {creating && canStart && project && (
-        <NewAttemptForm
-          onClose={() => setCreating(false)}
-          onCreate={(task, base, agent) => {
-            setCreating(false);
-            void start(project, "newAttempt", task || undefined, base || undefined, agent);
-          }}
-        />
+      {attempt && showAttempt && review && (
+        <ReviewList review={review} openFile={diffPath} onOpenFile={(p) => setDiffPath((cur) => (cur === p ? null : p))} />
       )}
-      {attempt && (
-        <AttemptBar
-          attempt={attempt}
-          attempts={attempts}
-          locked={!canStart || attempt.state === "checking"}
-          review={review}
-          openFile={diffPath}
-          onOpenFile={(p) => setDiffPath((cur) => (cur === p ? null : p))}
-          onReview={() => void toggleReview()}
-          onSelect={(id) => project && void selectAttempt(project, id)}
-          onRefresh={refreshAttempts}
-          onOpenEditor={() => project && void useAgents.getState().openEditor(project, attempt.id)}
-        />
+      {attempt?.task && project && showAttempt && (
+        <TaskStrip project={project} taskKey={attempt.task} chipHost={taskHost} open={taskOpen} onToggle={() => setTaskOpen((v) => !v)} />
       )}
-      {attempt && project && <CheckBar project={project} attempt={attempt} />}
+      {attempt && project && showAttempt && (
+        <CheckBar project={project} attempt={attempt} chipHost={checkHost} open={checkOpen} onToggle={() => setCheckPref(!checkOpen)} />
+      )}
 
       {diffPath && project && (
         <Suspense fallback={<div className="ag-diff" />}>
           <DiffViewer key={`${project}:${diffPath}`} project={project} path={diffPath} onClose={() => setDiffPath(null)} />
         </Suspense>
       )}
+      <div className="ag-list-wrap" hidden={!!diffPath}>
       <div
-        hidden={!!diffPath}
         className="ag-list"
+        role="log"
+        aria-live="off"
+        aria-label="Conversación"
+        style={readingStyle(readWidth, readSize)}
         ref={listRef}
+        onWheel={() => (jumping.current = false)}
+        onPointerDown={() => (jumping.current = false)}
         onScroll={(e) => {
           const el = e.currentTarget;
-          stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 32;
+          const atEnd = el.scrollHeight - el.scrollTop - el.clientHeight < 32;
+          if (jumping.current) {
+            // Si entró contenido durante el viaje, sigue hasta el final nuevo.
+            if (atEnd) jumping.current = false;
+            return;
+          }
+          stick.current = atEnd;
+          setAway(!stick.current);
+          if (stick.current) setUnseen(false);
         }}
       >
-        {items.length === 0 && (
-          <div className="svc-empty">
-            {state?.state === "blocked"
-              ? state.reason
-              : attempt
-                ? `Abre una sesión para seguir trabajando con ${label} en este intento. Usa tu suscripción (${attempt.agent === "claude" ? "claude.ai" : "ChatGPT"}).`
-                : "Crea un intento: el agente trabajará en un worktree y una rama propios, sin tocar tu carpeta del proyecto."}
-          </div>
+        {(items.length === 0 || !showAttempt) && pending === undefined && (
+          <StartView
+            project={project}
+            projectName={projects.find((p) => p.id === project)?.name ?? "este proyecto"}
+            newMode={newMode}
+            base={base}
+            agent={agentKind}
+            attempt={attempt}
+            blocked={state?.state === "blocked" && !newMode ? state.reason : null}
+            onPickTask={(t) => {
+              setTask(t.key);
+              setDraft(taskRequest(t));
+              inputRef.current?.focus();
+            }}
+          />
         )}
-        {items.map((i) => (
-          <ItemRow key={i.id} item={i} root={attempt?.worktree} />
-        ))}
-        {approvals.map((a) => (
+        {showAttempt &&
+          rowsOf(items).map((r) =>
+            r.kind === "item" ? (
+              <ItemRow key={r.item.id} item={r.item} root={attempt?.worktree} />
+            ) : (
+              <ToolGroup key={`g:${r.items[0].id}`} items={r.items} root={attempt?.worktree} />
+            ),
+          )}
+        {pending !== undefined && (
+          <>
+            <div className="ag-msg from-user pending">{pending.trim()}</div>
+            <div className="ag-notice">{state?.state === "starting" ? "Abriendo la sesión…" : "Preparando el intento…"}</div>
+          </>
+        )}
+        {showAttempt && approvals.map((a) => (
           <ApprovalCard key={a.requestId} approval={a} agent={attempt?.agent} onDecide={(d) => project && void decide(project, a.requestId, d)} />
         ))}
         {state?.state === "failed" && <div className="ag-notice bad">{state.error}</div>}
       </div>
+        {away && (
+          <button type="button" className={`ag-jump ${unseen ? "unseen" : ""}`} onClick={toEnd} title="Ir al final de la conversación">
+            <ArrowDown size={13} />
+            {unseen ? "Contenido nuevo" : "Ir al final"}
+          </button>
+        )}
+      </div>
+      <div className="sr-only" role="status" aria-live="polite" aria-atomic="true">
+        {announce}
+      </div>
 
       {error && <div className="ag-error">{error}</div>}
-      <div className="ag-compose">
-        <textarea
-          value={draft}
-          placeholder={open ? (running ? `${label} está trabajando…` : `Pide algo a ${label} (Enter envía, Mayús+Enter salta de línea)`) : "Abre una sesión primero"}
-          disabled={!open}
-          rows={2}
-          onChange={(e) => setDraft(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && !e.shiftKey) {
-              e.preventDefault();
-              void submit();
-            }
-          }}
-        />
-        <button className="tb-btn icon" title="Enviar" disabled={state?.state !== "idle" || !draft.trim()} onClick={() => void submit()}>
-          <SendHorizontal size={14} />
-        </button>
-      </div>
+      <Composer
+        view={session}
+        label={label}
+        newMode={newMode}
+        canNew={!open}
+        draft={draft}
+        setDraft={setDraft}
+        task={task}
+        clearTask={() => setTask(null)}
+        base={base}
+        setBase={setBase}
+        branches={branches}
+        agent={agentKind}
+        setAgent={setAgentKind}
+        onNew={startNew}
+        onFollow={fresh && continuable(attempt) && project ? () => useAgents.getState().setFresh(project, false) : null}
+        onSend={() => void submit()}
+        inputRef={inputRef}
+        attachments={attachments}
+        setAttachments={setAttachments}
+        onAttachFiles={() => void attachFiles()}
+        queue={queue}
+        clearQueue={() => project && setQueues((q) => ({ ...q, [project]: [] }))}
+        problem={problem}
+        controls={project && usesClaude ? <SessionPickers project={project} view={session} saved={savedClaude} /> : null}
+      />
     </div>
   );
 }

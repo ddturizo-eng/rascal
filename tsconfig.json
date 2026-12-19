@@ -12,7 +12,9 @@
     "isolatedModules": true,
     "skipLibCheck": true,
     "noEmit": true,
+    "allowImportingTsExtensions": true,
     "types": ["vite/client"]
   },
-  "include": ["ui/src", "vite.config.ts"]
+  "include": ["ui/src", "vite.config.ts"],
+  "exclude": ["ui/src/**/*.test.ts"]
 }

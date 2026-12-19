@@ -8,7 +8,7 @@ import {
   type IDockviewPanelProps,
 } from "dockview-react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { Plus, RotateCcw, Settings } from "lucide-react";
+import { Plus, Settings } from "lucide-react";
 import { TerminalPanel } from "./terminal/TerminalPanel";
 import { destroySession, pruneSessions, type TermParams } from "./terminal/registry";
 import { useProjectList, type Project } from "./projects";
@@ -21,8 +21,29 @@ import { openPanel, setNewTerminal, setOpenPanel } from "./panels";
 import { NavPanel } from "./NavPanel";
 import mark from "./assets/rascal-mark.png";
 import { SettingsPanel } from "./settings/SettingsPanel";
-
-type Activity = "build" | "review" | "design";
+import {
+  LEGACY,
+  adaptToWidth,
+  applyConstraints,
+  applyLayout,
+  applyPreset,
+  componentOf,
+  expand,
+  forgetGroup,
+  forgetLayout,
+  groupAt,
+  onSashDoubleClick,
+  readLayout,
+  readSpaces,
+  savedTerminalIds,
+  snapshot,
+  useLayout,
+  writeLayout,
+  writeSpaces,
+  type Activity,
+} from "./layout/dock";
+import { GroupActions, SpacesMenu } from "./layout/LayoutControls";
+import { useDismiss } from "./useDismiss";
 const ACTIVITIES: { id: Activity; label: string }[] = [
   { id: "build", label: "Build" },
   { id: "review", label: "Review" },
@@ -33,10 +54,8 @@ const theme: DockviewTheme = {
   ...themeAbyssSpaced,
   name: "rascal",
   className: `${themeAbyssSpaced.className} dockview-theme-rascal`,
-  gap: 4,
+  gap: 6,
 };
-
-const layoutKey = (a: Activity) => `rascal.layout.v1.${a}`;
 
 function Placeholder({ title, hint }: { title: string; hint: string }) {
   return (
@@ -66,17 +85,11 @@ const components: Record<string, React.FunctionComponent<IDockviewPanelProps>> =
 };
 
 const PANEL_TITLE: Record<string, string> = { services: "Servicios", session: "Sesión", tasks: "Tareas", nav: "Proyecto", settings: "Ajustes" };
-
-/** Componente antiguo → el que lo sustituye. */
-const LEGACY: Record<string, string> = { detail: "tasks", diff: "session", checks: "tasks" };
-
-/** Anchos mínimos: por debajo, las cabeceras y las filas se recortan hasta no leerse. */
-const MIN_WIDTH: Record<string, number> = { nav: 180, session: 420, tasks: 260, settings: 320 };
-
-const componentOf = (c: string) => LEGACY[c] ?? c;
+/** Paneles únicos que el menú de espacios ofrece abrir, en orden. */
+const OPENABLE = ["nav", "session", "tasks", "services", "settings"];
 
 /** Tras cargar un layout guardado: renombra los marcadores antiguos o los quita si su
- *  sustituto ya está, y aplica los anchos mínimos. */
+ *  sustituto ya está, y aplica los mínimos. */
 function migrateLegacy(api: DockviewApi, activity: Activity) {
   const present = new Set(api.panels.filter((p) => !(p.api.component in LEGACY)).map((p) => p.api.component));
   for (const panel of [...api.panels]) {
@@ -89,10 +102,7 @@ function migrateLegacy(api: DockviewApi, activity: Activity) {
       panel.api.setTitle(PANEL_TITLE[target]);
     }
   }
-  for (const panel of api.panels) {
-    const min = MIN_WIDTH[componentOf(panel.api.component)];
-    if (min) panel.group.api.setConstraints({ minimumWidth: min });
-  }
+  applyConstraints(api);
   requestAnimationFrame(() => balanceOnce(api, activity));
 }
 
@@ -135,34 +145,11 @@ function buildDefault(api: DockviewApi, activity: Activity) {
   }
 }
 
-/** Ids de terminal de los layouts guardados, para no cerrar sesiones de otras actividades. */
-function savedTerminalIds(): Set<string> {
-  const ids = new Set<string>();
-  for (const a of ACTIVITIES) {
-    try {
-      const raw = localStorage.getItem(layoutKey(a.id));
-      if (!raw) continue;
-      const panels = JSON.parse(raw).panels as Record<string, { contentComponent?: string }>;
-      for (const [id, p] of Object.entries(panels ?? {})) if (p.contentComponent === "terminal") ids.add(id);
-    } catch {
-      /* layout ilegible: se ignora */
-    }
-  }
-  return ids;
-}
-
 function NewTerminalMenu({ onPick }: { onPick: (p: Project | null) => void }) {
   const [open, setOpen] = useState(false);
   const projects = useProjectList();
   const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!open) return;
-    const close = (e: MouseEvent) => {
-      if (!ref.current?.contains(e.target as Node)) setOpen(false);
-    };
-    addEventListener("mousedown", close);
-    return () => removeEventListener("mousedown", close);
-  }, [open]);
+  useDismiss(open, () => setOpen(false), ref);
   const pick = (p: Project | null) => {
     setOpen(false);
     onPick(p);
@@ -205,30 +192,31 @@ export function App() {
   const save = useCallback(() => {
     const api = apiRef.current;
     if (!api || switching.current) return;
-    try {
-      localStorage.setItem(layoutKey(activityRef.current), JSON.stringify(api.toJSON()));
-    } catch {
-      /* almacenamiento no disponible: el layout no se recuerda */
-    }
+    writeLayout(activityRef.current, snapshot(api));
   }, []);
 
-  const load = useCallback((api: DockviewApi, a: Activity) => {
+  /** Pone un layout (el guardado, el de un espacio o el de por defecto) sin matar terminales. */
+  const load = useCallback((api: DockviewApi, a: Activity, layout = readLayout(a)) => {
     switching.current = true;
+    if (api.hasMaximizedGroup()) api.exitMaximizedGroup();
     api.clear();
-    let restored = false;
-    try {
-      const raw = localStorage.getItem(layoutKey(a));
-      if (raw) {
-        api.fromJSON(JSON.parse(raw));
-        restored = api.panels.length > 0;
-      }
-    } catch {
+    useLayout.setState({ collapsed: {}, maximized: false, spaces: readSpaces(a) });
+    if (!layout || !applyLayout(api, layout)) {
       api.clear();
+      buildDefault(api, a);
     }
-    if (!restored) buildDefault(api, a);
     migrateLegacy(api, a);
     switching.current = false;
   }, []);
+
+  /** Cierra las terminales que ya no están en el dock ni en ningún layout o espacio guardado. */
+  const prune = () => {
+    const api = apiRef.current;
+    if (!api) return;
+    const keep = savedTerminalIds(ACTIVITIES.map((x) => x.id));
+    api.panels.forEach((p) => keep.add(p.id));
+    pruneSessions(keep);
+  };
 
   const resetLayout = () => {
     const api = apiRef.current;
@@ -236,17 +224,38 @@ export function App() {
     const a = activityRef.current;
     const extra = api.panels.filter((p) => p.api.component === "terminal" && !["term-1", "term-2"].includes(p.id));
     if (extra.length && !confirm(`Se cerrarán ${extra.length} terminal(es) que no están en el layout por defecto. ¿Continuar?`)) return;
-    try {
-      localStorage.removeItem(layoutKey(a));
-    } catch {
-      /* ignorar */
-    }
-    load(api, a);
+    forgetLayout(a);
+    load(api, a, null);
     save();
-    // Las terminales que no siguen en ningún layout se cierran de verdad.
-    const keep = savedTerminalIds();
-    api.panels.forEach((p) => keep.add(p.id));
-    pruneSessions(keep);
+    prune();
+  };
+
+  const spaces = {
+    preset: (id: Parameters<typeof applyPreset>[1]) => apiRef.current && applyPreset(apiRef.current, id),
+    apply: (name: string) => {
+      const api = apiRef.current;
+      const space = useLayout.getState().spaces.find((s) => s.name === name);
+      if (!api || !space) return;
+      load(api, activityRef.current, space.layout);
+      save();
+    },
+    save: (name: string) => {
+      const api = apiRef.current;
+      if (!api) return;
+      const rest = useLayout.getState().spaces.filter((s) => s.name !== name);
+      writeSpaces(activityRef.current, [...rest, { name, layout: snapshot(api) }]);
+    },
+    remove: (name: string) => {
+      writeSpaces(
+        activityRef.current,
+        useLayout.getState().spaces.filter((s) => s.name !== name),
+      );
+      prune();
+    },
+    panels: () => {
+      const present = new Set(apiRef.current?.panels.map((p) => componentOf(p.api.component)) ?? []);
+      return OPENABLE.map((id) => ({ id, label: PANEL_TITLE[id], present: present.has(id) }));
+    },
   };
 
   const newTerminal = (project: Project | null) => {
@@ -272,7 +281,10 @@ export function App() {
         const api = apiRef.current;
         if (!api) return;
         const existing = api.panels.find((p) => componentOf(p.api.component) === id);
-        if (existing) return existing.api.setActive();
+        if (existing) {
+          if (useLayout.getState().collapsed[existing.group.id]) expand(api, existing.group);
+          return existing.api.setActive();
+        }
         const sibling = api.panels.find((p) => p.api.component === "terminal");
         // Ajustes se abre como pestaña junto a Tareas (o Sesión): sitio para formularios.
         const side = api.panels.find((p) => componentOf(p.api.component) === "tasks") ?? api.panels.find((p) => componentOf(p.api.component) === "session");
@@ -287,18 +299,71 @@ export function App() {
                 ? { direction: id === "session" || id === "tasks" || id === "settings" ? "right" : "below" }
                 : { referencePanel: sibling.id, direction: "within" },
         });
-        const min = MIN_WIDTH[id];
-        if (min) panel.group.api.setConstraints({ minimumWidth: min });
+        applyConstraints(api, panel.group);
       });
       load(event.api, activityRef.current);
-      event.api.onDidLayoutChange(save);
-      event.api.onDidRemovePanel((panel) => {
-        // Cerrar un panel de terminal mata su proceso; cambiar de actividad no.
+      const api = event.api;
+      api.onDidLayoutChange(save);
+      api.onDidRemovePanel((panel) => {
+        // Cerrar un panel de terminal mata su proceso; cambiar de actividad o de espacio no.
         if (!switching.current && panel.api.component === "terminal") destroySession(panel.id);
       });
+      // Un panel que cae en un grupo colapsado lo expande; en otro, recalcula sus mínimos.
+      const placed = (panel: { group: Parameters<typeof applyConstraints>[1] }) => {
+        if (switching.current || !panel.group) return;
+        if (useLayout.getState().collapsed[panel.group.id]) expand(api, panel.group);
+        else applyConstraints(api, panel.group);
+      };
+      api.onDidAddPanel(placed);
+      api.onDidMovePanel((e) => placed(e.panel));
+      api.onDidRemoveGroup((g) => forgetGroup(g.id));
+      api.onDidMaximizedGroupChange(() => useLayout.setState({ maximized: api.hasMaximizedGroup() }));
     },
     [load, save],
   );
+
+  // Colapsar o expandir no siempre mueve un divisor: se guarda también al cambiar ese estado.
+  useEffect(() => useLayout.subscribe((s, prev) => s.collapsed !== prev.collapsed && save()), [save]);
+
+  const dockRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = dockRef.current;
+    if (!el) return;
+    const dbl = (e: MouseEvent) => {
+      const api = apiRef.current;
+      const target = e.target as HTMLElement;
+      if (!api) return;
+      const sash = target.closest<HTMLElement>(".dv-sash");
+      if (sash) return onSashDoubleClick(api, sash, e);
+      // Doble clic en la cabecera: expande si está colapsado; si no, enfoca o deja de enfocar.
+      if (!target.closest(".dv-tabs-and-actions-container") || target.closest(".grp-actions")) return;
+      const g = groupAt(api, target);
+      if (!g || g.api.location.type !== "grid") return;
+      if (useLayout.getState().collapsed[g.id]) expand(api, g);
+      else if (g.api.isMaximized()) g.api.exitMaximized();
+      else g.api.maximize();
+    };
+    // En un rail, pulsar una pestaña la abre: el rail funciona como barra de acceso.
+    const click = (e: MouseEvent) => {
+      const api = apiRef.current;
+      const target = e.target as HTMLElement;
+      if (!api || !target.closest(".dv-tab")) return;
+      const g = groupAt(api, target);
+      if (g && useLayout.getState().collapsed[g.id]) expand(api, g);
+    };
+    el.addEventListener("dblclick", dbl);
+    el.addEventListener("click", click);
+    const ro = new ResizeObserver(([entry]) => {
+      const api = apiRef.current;
+      if (api && !switching.current) adaptToWidth(api, entry.contentRect.width);
+    });
+    ro.observe(el);
+    return () => {
+      el.removeEventListener("dblclick", dbl);
+      el.removeEventListener("click", click);
+      ro.disconnect();
+    };
+  }, []);
 
   const switchTo = (a: Activity) => {
     const api = apiRef.current;
@@ -326,6 +391,22 @@ export function App() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.ctrlKey && e.shiftKey && !e.altKey) {
+        const api = apiRef.current;
+        if (e.key === "Enter" && api?.activeGroup?.api.location.type === "grid") {
+          e.preventDefault();
+          const g = api.activeGroup;
+          if (g.api.isMaximized()) g.api.exitMaximized();
+          else {
+            if (useLayout.getState().collapsed[g.id]) expand(api, g);
+            g.api.maximize();
+          }
+        } else if (e.code === "Digit0") {
+          e.preventDefault();
+          resetLayout();
+        }
+        return;
+      }
       if (!e.ctrlKey || e.shiftKey || e.altKey) return;
       const idx = ["1", "2", "3"].indexOf(e.key);
       if (idx >= 0) {
@@ -355,13 +436,25 @@ export function App() {
         <button className="tb-btn icon" title="Ajustes: avisos, shell y servicios del proyecto" aria-label="Ajustes" onClick={() => openPanel("settings")}>
           <Settings size={14} />
         </button>
-        <button className="tb-btn icon" title="Restablecer el layout de esta actividad" onClick={resetLayout}>
-          <RotateCcw size={14} />
-        </button>
+        <SpacesMenu
+          onPreset={spaces.preset}
+          onApply={spaces.apply}
+          onSave={spaces.save}
+          onDelete={spaces.remove}
+          onReset={resetLayout}
+          panels={spaces.panels}
+          onPanel={(id) => openPanel(id)}
+        />
         <span className="status">vibrancy: {vibrancy}</span>
       </header>
-      <div className="dock">
-        <DockviewReact components={components} onReady={onReady} theme={theme} />
+      <div className="dock" ref={dockRef}>
+        <DockviewReact
+          components={components}
+          onReady={onReady}
+          theme={theme}
+          rightHeaderActionsComponent={GroupActions}
+          floatingGroupBounds="boundedWithinViewport"
+        />
       </div>
     </div>
   );

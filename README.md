@@ -114,7 +114,7 @@ cargo clippy -p rascal-core
 pnpm e2e
 ```
 
-`pnpm e2e` arranca la app real con datos aislados y un Claude simulado, y la recorre por CDP: tarea, intento, aprobación, diff, check, cierre, integración, roadmap, avisos, ajustes y registro de proyectos. Con `--keep` guarda una captura por paso. Necesita libres los puertos 1420 y 9334.
+`pnpm e2e` arranca la app real con datos aislados y un Claude simulado, y la recorre por CDP: tarea, intento, aprobación, diff, check, cierre, integración, roadmap, avisos, ajustes y registro de proyectos. Con `--keep` guarda una captura por paso. Necesita libre el puerto 9334; si hay un `pnpm tauri dev` abierto, usa el 1421 y compila en `target/e2e`.
 
 Las pruebas con agentes reales corren en repos descartables dentro de `%USERPROFILE%\.rascal-lab`:
 
@@ -130,7 +130,7 @@ La fase actual es el **MVP local usable** ([blueprint §14](docs/product/PRODUCT
 
 - [x] Ciclo completo: tarea, intento, aprobación, check, cierre e integración
 - [ ] Dos agentes a la vez en el mismo proyecto
-- [ ] Proponer la petición al agente desde el criterio de la tarea
+- [x] Empezar escribiendo: el compositor crea el intento, elige la rama base y propone la petición desde la tarea
 - [ ] Segundo agente en uso real o revisión cruzada
 - [ ] Instalador y versiones firmadas
 

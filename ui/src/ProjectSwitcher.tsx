@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { ChevronDown, Check, Code, FolderOpen, Plus, X } from "lucide-react";
 import { addProject, removeProject, useCurrentProject, useProjectList } from "./projects";
+import { useDismiss } from "./useDismiss";
 
 /** Elige la carpeta con el diálogo del sistema. `null` si se cancela. */
 async function pickFolder(): Promise<string | null> {
@@ -87,14 +88,7 @@ export function ProjectSwitcher() {
     return () => removeEventListener("focus", load);
   }, [current]);
 
-  useEffect(() => {
-    if (!open) return;
-    const close = (e: MouseEvent) => {
-      if (!ref.current?.contains(e.target as Node)) setOpen(false);
-    };
-    addEventListener("mousedown", close);
-    return () => removeEventListener("mousedown", close);
-  }, [open]);
+  useDismiss(open, () => setOpen(false), ref);
 
   const toggle = () => {
     setOpen((v) => !v);

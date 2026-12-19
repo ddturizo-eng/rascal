@@ -24,6 +24,28 @@ El flujo funciona de punta a punta y el panel Sesión concentra bien el ciclo in
 | 12 | Servicios vacío decía «Agrégalos en projects.json (campo services)» sin decir dónde ni qué campos. | Menor | Arreglado (pasada 2): Ajustes edita servicios (nombre, programa, argumentos, carpeta, puerto, espera) y shell del proyecto; Servicios vacío explica qué son y lleva a Ajustes. |
 | 13 | Sesión queda estrecha (≈520 px) frente a Tareas (≈880 px) en layouts migrados sin el reparto nuevo. | Menor | Arreglado (pasada 2): una vez por actividad, si Sesión es más estrecha que Tareas, Tareas vuelve a 340 px y Proyecto a 248 px; después manda el usuario. |
 
+### Pasada 3: empezar a trabajar como en las apps de agentes actuales
+
+Hallazgo del usuario (2026-12-18): no sabía cómo iniciar una sesión. Antes había que pulsar «Nuevo intento», rellenar un formulario y pulsar «Abrir sesión», y solo entonces se activaba el compositor, que decía «Abre una sesión primero». Las ramas solo se veían en un desplegable del panel Sesión.
+
+Referencias: en la [app de Codex](https://developers.openai.com/codex/app/worktrees) se elige Worktree y la rama de partida debajo del compositor y basta con escribir. En [Conductor](https://www.conductor.build/docs/guides/parallel-agents/run-multiple-claude-code-sessions), cada tarea es un workspace (worktree y rama) en una barra lateral.
+
+Cambios:
+
+- **El compositor siempre está activo.** Si no hay intento que seguir, o con «Intento nuevo», enviar crea la rama desde la base elegida, abre el agente y le pasa la petición. Con un intento sin sesión, enviar abre o reanuda la sesión y envía. La petición se ve como pendiente mientras tanto y vuelve al compositor si la sesión no se abre.
+- **Debajo del compositor** se elige la rama base (la actual primero) y el agente, o se ve en qué rama se trabaja, con el enlace «Intento nuevo».
+- **Vista de inicio**: «¿Qué hacemos en <proyecto>?», qué pasará al enviar y las tareas abiertas como atajos. Un atajo propone la petición con el título y el criterio de la tarea, y asocia el intento a ella.
+- **Intentos en la navegación**: cada intento con su tarea o nombre, su rama y su estado. Un clic lo muestra en Sesión y «+» empieza uno nuevo. Los cerrados se limitan a los tres últimos.
+
+### Cuarta pasada: control del agente y legibilidad (2026-12-18)
+
+- **Modo de permisos y modelo junto a Enviar.** Antes el modo vivía en el menú de opciones, solo tenía dos valores y valía desde la próxima sesión; el modelo solo se elegía con `RASCAL_CLAUDE_MODEL`. Ahora dos selectores en la barra del compositor: **Manual**, **Editar sin preguntar**, **Plan**, **Automático** y **Acceso completo**, y los modelos que anuncia la CLI en `initialize` (los últimos vistos, o los alias, sin sesión). Se aplican en caliente (`set_permission_mode`, `set_model` por el canal de control) y quedan guardados en el proyecto. Al aprobar un plan, Claude vuelve al último modo elegido que no sea Plan.
+- **Acceso completo pide confirmación** con el riesgo dicho (sin sandbox en Windows) y queda marcado en rojo mientras esté activo. Las sesiones se lanzan con `--allow-dangerously-skip-permissions`, que solo habilita el cambio: sin él, la CLI lo rechaza.
+- **Conversación más legible**: columna de lectura centrada de unos 880 px (las líneas de 1100 px cansaban), texto del agente y del compositor a 14 px con interlineado 1,6, fondo mínimo bajo la conversación (opacidad combinada ≥ 0,85 con cualquier transparencia de panel) y avisos sin cursiva, con una línea a la izquierda.
+- **Menos ruido**: «Comando aprobado fuera del sandbox» salía tras cada comando aprobado; ahora una vez por sesión.
+- **Zoom**: Ctrl + / Ctrl − / Ctrl 0 escalan toda la interfaz (`zoomHotkeysEnabled`).
+- **Intento cerrado a la vista**: tras «Aprobar y cerrar» el panel pasaba a «intento nuevo» y escondía el check y el botón «Integrar en main». Ahora el intento cerrado sigue visible con su conversación hasta pedir uno nuevo; enviar sí empieza otro.
+
 ## Jerarquía
 
 - **Primero se ve**: el panel Tareas, por ancho y por el botón blanco «Nuevo intento». Lo correcto es Sesión, donde ocurre el trabajo; con Detalle fuera y su ancho en Sesión, el peso se reparte mejor.

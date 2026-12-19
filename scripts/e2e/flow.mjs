@@ -19,7 +19,10 @@ import { createConnection } from "node:net";
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, "..", "..");
 const CDP_PORT = 9334;
-const DEV_PORT = 1420;
+// Con un `pnpm tauri dev` abierto (puerto 1420 y su exe bloqueado), la prueba usa el 1421 y su
+// propia carpeta de compilación, para correr al lado sin tocarlo.
+let DEV_PORT = 1420;
+let SIDE_BY_SIDE = false;
 const PROJECT = "e2e";
 const KEEP = process.argv.includes("--keep");
 const BUILD_TIMEOUT = 15 * 60_000;
@@ -101,6 +104,33 @@ window.__e2e = {
     Object.getOwnPropertyDescriptor(proto, "value").set.call(el, value);
     el.dispatchEvent(new Event("input", { bubbles: true }));
   },
+  // Menús propios (PickerMenu): abre el de label y elige la opción value.
+  async openMenu(label) {
+    const btn = document.querySelector('button[aria-label="' + label + '"]');
+    // Mientras se aplica el cambio anterior, los selectores están bloqueados.
+    for (let i = 0; i < 200 && btn.disabled; i++) await new Promise((r) => setTimeout(r, 25));
+    if (btn.getAttribute("aria-expanded") !== "true") btn.click();
+    for (let i = 0; i < 40; i++) {
+      const menu = document.querySelector('[role="menu"][aria-label="' + label + '"]');
+      if (menu) return { btn, menu };
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    throw new Error("no se abrió el menú " + label);
+  },
+  async choose(label, value) {
+    const { menu } = await window.__e2e.openMenu(label);
+    const item = menu.querySelector('[data-value="' + value + '"]');
+    if (!item) throw new Error("no hay opción " + value + " en " + label);
+    item.click();
+    return true;
+  },
+  async options(label) {
+    const { btn, menu } = await window.__e2e.openMenu(label);
+    const items = [...menu.querySelectorAll('[role="menuitemradio"]')].map((i) => ({ value: i.dataset.value, disabled: i.getAttribute("aria-disabled") === "true", text: i.innerText }));
+    btn.click();
+    return items;
+  },
+  value: (label) => document.querySelector('button[aria-label="' + label + '"]')?.dataset.value,
   pick(el, value) {
     Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set.call(el, value);
     el.dispatchEvent(new Event("change", { bubbles: true }));
@@ -113,11 +143,18 @@ window.__e2e = {
   },
   task: (key) => [...document.querySelectorAll(".tk-item")].find((e) => e.querySelector(".tk-row code")?.textContent === key),
   taskState: (key) => window.__e2e.task(key)?.querySelector(".tk-state")?.textContent ?? "",
+  // Alto de la cabecera de Sesión: del borde del panel al inicio de la conversación.
+  headH: () => Math.round(document.querySelector(".ag-list-wrap").getBoundingClientRect().top - document.querySelector(".agent").getBoundingClientRect().top),
 };
 true`;
 
 async function main() {
-  if (await portOpen(DEV_PORT)) throw new Error(`el puerto ${DEV_PORT} está ocupado: cierra el \`pnpm tauri dev\` que esté corriendo`);
+  if (await portOpen(DEV_PORT)) {
+    DEV_PORT = 1421;
+    SIDE_BY_SIDE = true;
+    if (await portOpen(DEV_PORT)) throw new Error("los puertos 1420 y 1421 están ocupados: cierra un `pnpm tauri dev`");
+    log("el puerto 1420 está ocupado: se usa el 1421 y target/e2e (la primera vez compila desde cero)");
+  }
   if (await portOpen(CDP_PORT)) throw new Error(`el puerto ${CDP_PORT} está ocupado`);
 
   const tmp = mkdtempSync(join(tmpdir(), "rascal-e2e-"));
@@ -161,9 +198,15 @@ async function main() {
     RASCAL_EDITOR: join(HERE, "fake-editor.cmd"),
     E2E_EDITOR_LOG: editorLog,
     WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${CDP_PORT}`,
+    // Perfil de WebView2 propio: compartir el de un Rascal abierto con otros argumentos hace
+    // fallar la creación del webview (0x8007139F), y así tampoco hereda su localStorage.
+    WEBVIEW2_USER_DATA_FOLDER: join(tmp, "webview2"),
+    RASCAL_DEV_PORT: String(DEV_PORT),
+    ...(SIDE_BY_SIDE ? { CARGO_TARGET_DIR: join(ROOT, "target", "e2e") } : {}),
   };
   log("lanzando `pnpm tauri dev` (la primera vez compila)…");
-  const app = spawn("pnpm tauri dev", { cwd: ROOT, env, stdio: ["ignore", out, out], shell: true, windowsHide: true });
+  const devCmd = SIDE_BY_SIDE ? `pnpm tauri dev --config "{\\"build\\":{\\"devUrl\\":\\"http://127.0.0.1:${DEV_PORT}\\"}}"` : "pnpm tauri dev";
+  const app = spawn(devCmd, { cwd: ROOT, env, stdio: ["ignore", out, out], shell: true, windowsHide: true });
   let exited = null;
   app.on("exit", (code) => (exited = code));
 
@@ -266,7 +309,12 @@ async function main() {
       await page.eval(`__e2e.task(${JSON.stringify(TASK)}).querySelector('.tk-row').click(), true`);
       await until("detalle", `!!__e2e.btn('Empezar', __e2e.task(${JSON.stringify(TASK)}))`);
       await page.eval(`__e2e.click('Empezar', __e2e.task(${JSON.stringify(TASK)})), true`);
-      await until("sesión lista", "__e2e.state() === 'Lista' && document.querySelector('.ag-provider').textContent === 'Claude'");
+      // Empezar propone la petición en Sesión (título, clave y criterio); se envía desde ahí.
+      await until("petición propuesta", `document.querySelector('.ag-compose textarea')?.value.startsWith('Trabaja en la tarea ${TASK}: Crear saludo') && document.querySelector('.ag-compose-bar').innerText.includes('${TASK}')`);
+      await page.eval("__e2e.click('Enviar'), true");
+      await until("sesión con la petición", "document.querySelector('.ag-provider').textContent === 'Claude' && !!document.querySelector('.ag-approval')");
+      // La tarea del intento se ve en Sesión.
+      await until("tarea en la sesión", `document.querySelector('.ag-task-row')?.innerText.includes('${TASK}')`);
       await until("intento de la tarea", `(async () => (await window.__TAURI_INTERNALS__.invoke('attempt_list', { project: 'e2e' }))[0]?.name === '${TASK}-1')()`);
       await until("tarea en ejecución", `__e2e.taskState(${JSON.stringify(TASK)}) === 'En ejecución'`);
       await roadmapHas(`| ${TASK} | Crear saludo | En ejecución |`);
@@ -300,6 +348,69 @@ async function main() {
         "(() => { const m = [...document.querySelectorAll('.from-agent')].pop(); return !!m && m.querySelector('strong')?.textContent === 'Qué cambió:' && m.querySelectorAll('li').length === 2 && m.querySelector('li code')?.textContent === 'saludo.txt' && !m.innerText.includes('**'); })()",
       );
       await until("uso visible", "[...document.querySelectorAll('.ag-head .ag-usage')].map((e) => e.innerText).join(' ').includes('5 h 10 %')");
+      // Cabecera compacta (AUDITORIA-UI-01 P1-A): con la sesión abierta, una sola fila (antes 198 px),
+      // el check plegado y el estado del intento una sola vez.
+      const headActive = await page.eval("__e2e.headH()");
+      log(`    cabecera con la sesión abierta: ${headActive} px`);
+      if (headActive > 48) {
+        const widths = await page.eval(`(() => { const h = document.querySelector('.ag-head'), m = h.querySelector('.ag-head-main'), a = h.querySelector('.ag-head-actions'); const w = (e) => Math.round(e.getBoundingClientRect().width); const items = [...m.querySelectorAll(':scope > *, :scope > .ag-head-slot > *')].filter((e) => !e.classList.contains('ag-head-slot')).map((e) => (e.className || e.tagName) + '=' + w(e)); return 'head ' + h.clientWidth + ' main ' + w(m) + ' actions ' + w(a) + ' · ' + items.join(', '); })()`);
+        throw new Error(`la cabecera con la sesión abierta ocupa ${headActive} px: debería ser una fila. ${widths}`);
+      }
+      if (await page.eval("!!document.querySelector('.ag-check') || !!document.querySelector('.ag-head .ag-attempt-state')")) throw new Error("check desplegado o estado del intento repetido con la sesión abierta");
+      // Los chips despliegan su detalle debajo y lo vuelven a plegar.
+      await page.eval("document.querySelector('.ag-head .ag-task-row').click(), true");
+      await until("criterio de la tarea", "document.querySelector('.ag-task-detail')?.textContent.includes('Criterio de aceptación') && document.querySelector('.ag-head .ag-task-row').getAttribute('aria-expanded') === 'true'");
+      await page.eval("document.querySelector('.ag-head .ag-task-row').click(), true");
+      await until("criterio plegado", "!document.querySelector('.ag-task-detail')");
+      await page.eval("document.querySelector('.ag-head .ag-check-chip').click(), true");
+      await until("check desplegado a mano", "!!document.querySelector('.ag-check') && !!__e2e.btn('Ejecutar check')");
+      await page.eval("document.querySelector('.ag-head .ag-check-chip').click(), true");
+      await until("check plegado", "!document.querySelector('.ag-check')");
+    });
+
+    await step("modo, modelo y esfuerzo en caliente desde el compositor", async () => {
+      const view = "(async () => (await window.__TAURI_INTERNALS__.invoke('agent_list')).find((s) => s.project === 'e2e'))()";
+      const has = (label) => `!!document.querySelector('button[aria-label="${label}"]')`;
+      await until("selectores visibles", `${has("Modo de permisos")} && ${has("Modelo")} && ${has("Esfuerzo")} && __e2e.value('Modo de permisos') === 'default'`);
+      // La lista de modelos sale de `initialize` de la sesión abierta: nombre, id exacto y versiones aparte.
+      const models = await page.eval("__e2e.options('Modelo')");
+      if (models.map((m) => m.value).join("|") !== "default|sonnet|claude-sim-legacy") throw new Error("modelos: " + JSON.stringify(models));
+      if (!models[0].text.includes("claude-sim-1") || !models[2].text.includes("sin esfuerzo")) throw new Error("detalle de modelos: " + JSON.stringify(models));
+      await page.eval("__e2e.choose('Esfuerzo', 'high')");
+      await until("esfuerzo en la sesión", `(async () => (await ${view}).effort === 'high')()`);
+      await until("aviso de esfuerzo", "__e2e.rows().some((r) => r.includes('Esfuerzo alto desde el próximo mensaje.'))");
+      await page.eval("__e2e.choose('Modo de permisos', 'plan')");
+      await until("modo Plan en la sesión", `(async () => (await ${view}).mode === 'plan')()`);
+      await until("aviso de modo", "__e2e.rows().some((r) => r.includes('Claude pasa a modo Plan.'))");
+      await page.eval("__e2e.choose('Modelo', 'sonnet')");
+      await until("modelo en la sesión", `(async () => (await ${view}).model === 'sonnet')()`);
+      // Sonnet simulado no tiene «Muy alto»: el nivel sale deshabilitado.
+      const efforts = await page.eval("__e2e.options('Esfuerzo')");
+      if (!efforts.find((x) => x.value === "xhigh")?.disabled || efforts.find((x) => x.value === "high")?.disabled) throw new Error("niveles: " + JSON.stringify(efforts));
+      // Acceso completo pide confirmación; cancelar no cambia nada.
+      await page.eval("__e2e.choose('Modo de permisos', 'bypassPermissions')");
+      await until("confirmación de acceso completo", "!!document.querySelector('.ag-confirm')");
+      await page.eval("__e2e.click('Cancelar', document.querySelector('.ag-confirm')), true");
+      await until("sigue en Plan", "!document.querySelector('.ag-confirm') && __e2e.value('Modo de permisos') === 'plan'");
+      await page.eval("__e2e.choose('Modo de permisos', 'bypassPermissions')");
+      await page.eval("__e2e.click('Activar', document.querySelector('.ag-confirm')), true");
+      await until("acceso completo en la sesión", `(async () => (await ${view}).mode === 'bypassPermissions')()`);
+      await until("marcado en rojo", "!!document.querySelector('.pk-btn.danger[aria-label=\"Modo de permisos\"]')");
+      // Guardado en el proyecto para las próximas sesiones.
+      const saved = await page.eval("(async () => (await window.__TAURI_INTERNALS__.invoke('projects_list')).find((p) => p.id === 'e2e').claude)()");
+      if (saved?.permissionMode !== "bypassPermissions" || saved?.model !== "sonnet" || saved?.effort !== "high") throw new Error("no se guardó en el proyecto: " + JSON.stringify(saved));
+      // Un modelo sin esfuerzo invalida el nivel elegido: vuelve al de la configuración.
+      await page.eval("__e2e.choose('Modelo', 'claude-sim-legacy')");
+      await until("esfuerzo invalidado", `(async () => { const v = await ${view}; return v.model === 'claude-sim-legacy' && v.effort === null; })()`);
+      await until("aviso de esfuerzo invalidado", "__e2e.rows().some((r) => r.includes('no admite ese esfuerzo'))");
+      const legacy = await page.eval("(async () => (await window.__TAURI_INTERNALS__.invoke('projects_list')).find((p) => p.id === 'e2e').claude)()");
+      if (legacy?.effort) throw new Error("el esfuerzo invalidado sigue guardado: " + JSON.stringify(legacy));
+      await page.eval("__e2e.choose('Modo de permisos', 'default')");
+      await page.eval("__e2e.choose('Modelo', 'default')");
+      await until("de vuelta a Manual, modelo y esfuerzo por defecto", `(async () => { const v = await ${view}; return v.mode === 'default' && v.model === null && v.effort === null; })()`);
+      // Catálogo sin sesión: la orden responde con la lista de la cuenta (simulada).
+      const catalog = await page.eval("(async () => (await window.__TAURI_INTERNALS__.invoke('claude_catalog', { project: 'e2e' })).models.map((m) => m.value + ':' + m.effortLevels.length).join('|'))()");
+      if (catalog !== "default:5|sonnet:3|claude-sim-legacy:0") throw new Error("catálogo: " + catalog);
     });
 
     const worktree = await page.eval("(async () => (await window.__TAURI_INTERNALS__.invoke('attempt_list', { project: 'e2e' }))[0].worktree)()");
@@ -325,7 +436,10 @@ async function main() {
 
     await step("cerrar la sesión", async () => {
       await page.eval("__e2e.click('Cerrar la sesión'), true");
-      await until("intento en revisión", "document.querySelector('.ag-attempt-state')?.textContent === 'en revisión' && !document.querySelector('.ag-compose textarea:not([disabled])')");
+      await until("intento en revisión", "document.querySelector('.ag-attempt-state')?.textContent === 'en revisión' && __e2e.state() === 'Sin sesión'");
+      log(`    cabecera en revisión, con tarea y check: ${await page.eval("__e2e.headH()")} px`);
+      // Sin sesión, el check se despliega solo: ahí están ejecutar, aprobar e integrar.
+      await until("check desplegado en revisión", "!!document.querySelector('.ag-check') && !!__e2e.btn('Ejecutar check') && document.querySelector('.ag-head .ag-check-chip').getAttribute('aria-expanded') === 'true'");
     });
 
     await step("revisar el diff", async () => {
@@ -408,9 +522,10 @@ async function main() {
     await step("avisos de escritorio: aprobación, turno y checks, sin falsos", async () => {
       const avisos = existsSync(notifyLog) ? readFileSync(notifyLog, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : [];
       const kinds = avisos.map((a) => a.kind);
-      const expect = ["checkFailed", "approval", "turnDone", "checkPassed"];
+      // La primera aprobación es la de la petición enviada al empezar la tarea (se cerró sin decidir).
+      const expect = ["approval", "checkFailed", "approval", "turnDone", "checkPassed"];
       if (JSON.stringify(kinds) !== JSON.stringify(expect)) throw new Error(`avisos ${JSON.stringify(kinds)}, se esperaban ${JSON.stringify(expect)}`);
-      if (avisos[1].body !== "Claude pide cambiar un archivo: saludo.txt") throw new Error("texto de la aprobación: " + avisos[1].body);
+      if (avisos[2].body !== "Claude pide cambiar un archivo: saludo.txt") throw new Error("texto de la aprobación: " + avisos[2].body);
       if (avisos.some((a) => a.shown)) throw new Error("con los avisos apagados se mostró uno");
       // La preferencia se lee de settings.json y el interruptor del menú la cambia y la guarda.
       if ((await page.eval("window.__TAURI_INTERNALS__.invoke('notifications_get')")) !== false) throw new Error("no se leyó la preferencia guardada");
@@ -419,7 +534,227 @@ async function main() {
       await page.eval("window.__TAURI_INTERNALS__.invoke('notifications_set', { enabled: false })");
       if (saved.notifications !== true) throw new Error("notifications_set no guardó: " + JSON.stringify(saved));
       if (!avisos.every((a) => a.title === "Rascal · E2E" && a.project === PROJECT)) throw new Error("título o proyecto: " + JSON.stringify(avisos[0]));
-      if (!avisos[3].body.includes(`${TASK}-1`)) throw new Error("el aviso del check no nombra el intento: " + avisos[3].body);
+      if (!avisos[4].body.includes(`${TASK}-1`)) throw new Error("el aviso del check no nombra el intento: " + avisos[4].body);
+    });
+
+    await step("intento nuevo escribiendo y enviando, sin abrir nada antes", async () => {
+      await page.eval("__e2e.click('Pausar exportación'), true").catch(() => {});
+      await page.eval("__e2e.click('Intento nuevo'), true");
+      await until("modo intento nuevo", "document.querySelector('.ag-compose-bar')?.innerText.includes('Rama nueva desde') && document.querySelector('.ag-compose-pick')?.value === 'main'");
+      await until("vista de inicio", "document.querySelector('.ag-start-title')?.textContent.includes('¿Qué hacemos en E2E?')");
+      await page.eval("__e2e.type(document.querySelector('.ag-compose textarea'), 'Crea saludo.txt otra vez'), true");
+      await sleep(100);
+      await page.eval("__e2e.click('Enviar'), true");
+      const title = await until("aprobación en el intento nuevo", "document.querySelector('.ag-approval .ag-approval-title')?.textContent");
+      if (!title.includes("Claude pide cambiar un archivo")) throw new Error("título inesperado: " + title);
+      const a = await page.eval("(async () => (await window.__TAURI_INTERNALS__.invoke('attempt_list', { project: 'e2e' }))[0])()");
+      if (!/^intento-\d+$/.test(a.name) || a.baseRef !== "main" || a.task !== null) throw new Error("intento nuevo: " + JSON.stringify({ name: a.name, base: a.baseRef, task: a.task }));
+      await until("petición enviada", "__e2e.rows().some((r) => r.includes('Crea saludo.txt otra vez'))");
+      await page.eval("__e2e.click('Permitir una vez', document.querySelector('.ag-approval')), true");
+      await until("turno terminado", "__e2e.state() === 'Lista'");
+      // La navegación lista el intento con su rama y lo marca como actual.
+      await until("intento en la navegación", `document.querySelector('.nav .row.attempt.on')?.innerText.includes(${JSON.stringify(a.name)})`);
+    });
+
+    await step("conversación: comando completo, «Ir al final», anuncio y movimiento", async () => {
+      // Velo de legibilidad bajo todo el panel Sesión (P2-H): con --panel-alpha 0,6, 0,625 de negro;
+      // la lista ya no lleva el suyo (no se suma dos veces).
+      const veil = await page.eval("(() => { const a = (e) => Number((getComputedStyle(e).backgroundColor.match(/[\\d.]+(?=\\))/) || [0])[0]); const alpha = Number(getComputedStyle(document.documentElement).getPropertyValue('--panel-alpha')) || 0.6; return { agent: a(document.querySelector('.agent')), list: getComputedStyle(document.querySelector('.ag-list')).backgroundColor, want: (0.85 - alpha) / (1 - alpha) }; })()");
+      if (Math.abs(veil.agent - veil.want) > 0.02 || !/rgba\(0, 0, 0, 0\)|transparent/.test(veil.list)) throw new Error("velo del panel Sesión: " + JSON.stringify(veil));
+      // Lectores de pantalla: la lista es un registro que no lee el streaming; una región
+      // aparte anuncia la respuesta completa al terminar el turno.
+      if (!(await page.eval("(() => { const l = document.querySelector('.ag-list'); return l.getAttribute('role') === 'log' && l.getAttribute('aria-live') === 'off' && !!document.querySelector('.agent [role=status][aria-live=polite]'); })()")))
+        throw new Error("la conversación no es un registro con región de anuncio");
+      // Los menús emergentes se cierran con Escape y devuelven el foco al botón que los abre.
+      const attach = "document.querySelector('.ag-compose button[aria-label=\"Adjuntar contexto\"]')";
+      await page.eval(`${attach}.click(), true`);
+      await until("menú de adjuntar abierto", `${attach}.getAttribute('aria-expanded') === 'true' && !!${attach}.parentElement.querySelector('[role=menuitem]')`);
+      await page.eval(`${attach}.parentElement.querySelector('[role=menuitem]').focus(), true`);
+      for (const type of ["keyDown", "keyUp"]) await page.call("Input.dispatchKeyEvent", { type, key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+      await until("Escape cierra el menú y devuelve el foco", `${attach}.getAttribute('aria-expanded') === 'false' && document.activeElement === ${attach}`);
+      // Rendimiento del streaming: tareas largas del hilo principal mientras entran 42 mensajes.
+      if (!(await page.eval("PerformanceObserver.supportedEntryTypes.includes('longtask')"))) throw new Error("el WebView no mide tareas largas: la medición no probaría nada");
+      await page.eval("(() => { window.__lt = []; window.__ltObs = new PerformanceObserver((l) => window.__lt.push(...l.getEntries().map((e) => e.duration))); window.__ltObs.observe({ type: 'longtask' }); return true; })()");
+      await page.eval("__e2e.type(document.querySelector('.ag-compose textarea'), '/largo'), true");
+      await sleep(100);
+      await page.eval("__e2e.click('Enviar'), true");
+      // El comando no cabe en el resumen (elipsis); desplegado se lee entero, ajustado y con copiar.
+      const tool = "[...document.querySelectorAll('.ag-tool')].find((t) => t.querySelector('summary code')?.title.includes('--no-cache'))";
+      await until("comando largo en la conversación", `(() => { const t = ${tool}; return !!t && t.querySelector('.ag-tool-state').textContent === 'terminado'; })()`);
+      const cut = await page.eval(`(() => { const c = (${tool}).querySelector('summary code'); return c.scrollWidth > c.clientWidth; })()`);
+      if (!cut) throw new Error("el comando largo no se corta en el resumen: la prueba no prueba nada");
+      await page.eval(`(${tool}).querySelector('summary').click(), true`);
+      const full = await until(
+        "comando completo al desplegar",
+        `(() => { const t = ${tool}, pre = t.querySelector('.ag-tool-cmd pre'); if (!t.open || !pre) return null; const r = pre.getBoundingClientRect(); return pre.textContent === t.querySelector('summary code').title && pre.scrollWidth <= pre.clientWidth && r.width > 0 && !!t.querySelector('.ag-tool-cmd button[aria-label="Copiar el comando"]') && t.querySelector('.ag-tool-out')?.textContent === 'compilado en 3,2 s' ? pre.textContent : null; })()`,
+      );
+      if (!full.startsWith("node scripts/build.mjs") || !full.endsWith("--no-cache")) throw new Error("comando: " + full);
+      if (KEEP) await page.shot(join(tmp, "comando.png"));
+      // Subir mientras entra la respuesta: no se arrastra al final y aparece «Ir al final»,
+      // que avisa del contenido nuevo.
+      await until("respuesta entrando", "__e2e.rows().some((r) => r.includes('Párrafo 3 '))");
+      await page.eval("(() => { const l = document.querySelector('.ag-list'); l.scrollTop = 0; l.dispatchEvent(new Event('scroll')); return true; })()");
+      await until("botón Ir al final", "!!document.querySelector('.ag-jump')");
+      await until("aviso de contenido nuevo", "document.querySelector('.ag-jump.unseen')?.textContent.includes('Contenido nuevo')");
+      if (await page.eval("document.querySelector('.ag-list').scrollTop > 40")) throw new Error("la conversación se desplazó sola mientras se leía arriba");
+      if (KEEP) await page.shot(join(tmp, "ir-al-final.png"));
+      await page.eval("document.querySelector('.ag-jump').click(), true");
+      await until("vuelve al final y sigue pegado", "(() => { const l = document.querySelector('.ag-list'); return !document.querySelector('.ag-jump') && l.scrollHeight - l.scrollTop - l.clientHeight < 32; })()");
+      await until("turno largo terminado", "__e2e.state() === 'Lista' && __e2e.rows().some((r) => r.includes('Fin del texto largo.'))");
+      await until("sigue al final con todo dentro", "(() => { const l = document.querySelector('.ag-list'); return !document.querySelector('.ag-jump') && l.scrollHeight - l.scrollTop - l.clientHeight < 32; })()");
+      const lt = await page.eval("(() => { window.__ltObs.disconnect(); const l = window.__lt; return { n: l.length, max: Math.round(Math.max(0, ...l)), total: Math.round(l.reduce((a, b) => a + b, 0)) }; })()");
+      log(`    streaming de /largo: ${lt.n} tareas largas, máx ${lt.max} ms, total ${lt.total} ms`);
+      if (lt.max > 250) throw new Error("el streaming bloquea el hilo principal: " + JSON.stringify(lt));
+      await until("respuesta anunciada entera", "(() => { const s = document.querySelector('.agent [role=status]').textContent; return s.includes('Párrafo 1 ') && s.includes('Fin del texto largo.'); })()");
+      // Asa del divisor: anima el recorte, no el tamaño; con movimiento reducido, sin recorte animado.
+      const sash = "getComputedStyle(document.querySelector('.dockview-theme-rascal .dv-sash.dv-enabled'), '::after').transitionProperty";
+      const normal = await page.eval(sash);
+      if (/width|height/.test(normal) || !normal.includes("clip-path")) throw new Error("transición del asa: " + normal);
+      await page.call("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
+      try {
+        const reduced = await page.eval(sash);
+        if (reduced.includes("clip-path") || !reduced.includes("opacity")) throw new Error("asa con movimiento reducido: " + reduced);
+      } finally {
+        await page.call("Emulation.setEmulatedMedia", { features: [] });
+      }
+    });
+
+    await step("pegar texto largo: adjunto con vista previa, editar y enviar", async () => {
+      const ta = "document.querySelector('.ag-compose textarea')";
+      const pasteInto = (v) =>
+        `(() => { const t = ${ta}; const dt = new DataTransfer(); dt.setData('text/plain', ${v}); t.focus(); return t.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true })) === false; })()`;
+      // 40 líneas con saltos de Windows y un bloque de código dentro: no deben romper el envío.
+      const forty = "Array.from({ length: 40 }, (_, i) => i === 20 ? '```js' : 'línea ' + (i + 1) + ' del log pegado').join('\\r\\n')";
+      await page.eval(`__e2e.type(${ta}, ''), true`);
+      await sleep(100);
+      const h0 = await page.eval(`${ta}.offsetHeight`);
+      if (!(await page.eval(pasteInto(forty)))) throw new Error("el pegado largo no se interceptó");
+      await until("chip del pegado y caja en una línea", `(() => { const c = document.querySelector('.ag-compose-chip.paste'); return !!c && c.innerText.includes('Texto pegado · 40 líneas') && ${ta}.value === '' && ${ta}.offsetHeight <= ${h0} + 2; })()`);
+      // Vista previa: primeras líneas, cuántas faltan y las acciones.
+      await page.eval("document.querySelector('.ag-compose-chip.paste .ag-chip-open').click(), true");
+      await until("vista previa", "(() => { const p = document.querySelector('.ag-paste-preview'); return !!p && p.innerText.includes('línea 1 del log pegado') && p.innerText.includes('… y 28 líneas más') && !!__e2e.btn('Editar en el compositor', p) && !!__e2e.btn('Quitar', p); })()");
+      if (KEEP) await page.shot(join(tmp, "pegado.png"));
+      // Editar en el compositor: vuelve como texto y la caja crece hasta el 25 % del panel.
+      await page.eval("__e2e.click('Editar en el compositor', document.querySelector('.ag-paste-preview')), true");
+      await until("texto de vuelta en la caja con tope del 25 %", `(() => { const t = ${ta}, pane = t.closest('.dv-content-container').clientHeight; return !document.querySelector('.ag-compose-chip.paste') && !document.querySelector('.ag-paste-preview') && t.value.split('\\n').length === 40 && t.offsetHeight > ${h0} + 40 && t.offsetHeight <= Math.max(120, Math.round(pane * 0.25)) + 3 && getComputedStyle(t).overflowY === 'auto'; })()`);
+      // Se vacía, se pega otra vez y se envía con una petición: viaja entero, en un bloque cercado.
+      await page.eval(`__e2e.type(${ta}, ''), true`);
+      await sleep(100);
+      await page.eval(pasteInto(forty));
+      await until("chip otra vez", "!!document.querySelector('.ag-compose-chip.paste')");
+      await page.eval(`__e2e.type(${ta}, 'Resume este log'), true`);
+      await sleep(100);
+      await page.eval("__e2e.click('Enviar'), true");
+      await until("petición con el pegado entero", "__e2e.rows().some((r) => r.includes('Resume este log') && r.includes('Texto pegado (40 líneas):') && r.includes('línea 40 del log pegado') && r.includes('````'))");
+      await until("adjunto consumido", "!document.querySelector('.ag-compose-chip.paste')");
+      await until("aprobación", "!!document.querySelector('.ag-approval')");
+      await page.eval("__e2e.click('Permitir una vez', document.querySelector('.ag-approval')), true");
+      await until("turno terminado", "__e2e.state() === 'Lista'");
+    });
+
+    await step("Claude ve y gestiona las tareas con las herramientas de Rascal", async () => {
+      const tasks = "(async () => (await window.__TAURI_INTERNALS__.invoke('tasks_list', { project: 'e2e' })).tasks)()";
+      const before = (await page.eval(tasks)).length;
+      await page.eval("__e2e.type(document.querySelector('.ag-compose textarea'), '/tareas'), true");
+      await sleep(100);
+      await page.eval("__e2e.click('Enviar'), true");
+      await until("turno de tareas terminado", "__e2e.rows().some((r) => r.includes('Creé '))");
+      await until("sesión lista", "__e2e.state() === 'Lista'");
+      const reply = await page.eval("__e2e.rows().find((r) => r.includes('Creé '))");
+      // Vio las seis herramientas, la tarea cerrada de antes, sin pedir permiso y con el contexto de Rascal.
+      for (const want of ["tasks_list", "task_start", `${TASK} [closed]`, "Permisos: mcp__rascal", "Contexto: sí"]) if (!reply.includes(want)) throw new Error(`falta «${want}» en: ${reply}`);
+      // Lo hecho se ve en la conversación con nombres legibles, sin aprobaciones pendientes.
+      // Las cinco acciones seguidas van en un grupo plegado (P2-G): recuento, sin fallos y la última;
+      // al abrirlo se ven todas con nombres legibles.
+      const group = "[...document.querySelectorAll('.ag-tool-group')].find((g) => g.textContent.includes('Tareas · crear «Exportar CSV»'))";
+      await until("acciones agrupadas y plegadas", `(() => { const g = ${group}; return !!g && !g.open && g.querySelector('.ag-group-count').textContent === '5 acciones' && !g.querySelector('.ag-group-failed') && g.querySelector('.ag-group-last').textContent.includes('preparar un intento'); })()`);
+      if (KEEP) await page.eval(`(${group}).scrollIntoView({ block: 'center' }), true`), await page.shot(join(tmp, "grupo.png"));
+      await page.eval(`(${group}).querySelector('summary').click(), true`);
+      await until("herramientas en la conversación", "__e2e.rows().some((r) => r.includes('Tareas · crear «Exportar CSV»')) && __e2e.rows().some((r) => r.includes('→ bloqueada'))");
+      const after = await page.eval(tasks);
+      if (after.length !== before + 2) throw new Error("tareas: " + after.length);
+      const csv = after.find((t) => t.title === "Exportar CSV");
+      const db = after.find((t) => t.title === "Migrar la base de datos");
+      if (csv.state !== "ready" || csv.attempts.length !== 1 || csv.attempts[0].state !== "ready") throw new Error("CSV: " + JSON.stringify(csv));
+      if (db.state !== "blocked" || db.mark?.by !== "claude" || !db.mark.note.includes("staging")) throw new Error("migración: " + JSON.stringify(db));
+      // En el panel Tareas: la marca de Claude, el intento preparado listo para abrir y el cambio a mano.
+      await page.eval("[...document.querySelectorAll('.nav .row')].find((e) => e.querySelector('.nav-label')?.textContent === 'Tareas').click(), true");
+      const item = (key) => `document.querySelector('.tk-item[data-key="${key}"]')`;
+      await until("tareas en el panel", `!!${item(db.key)} && !!${item(db.key)}.querySelector('.tk-by')`);
+      await page.eval(`${item(db.key)}.querySelector('.tk-row').click(), true`);
+      await until("marca de Claude", `${item(db.key)}.innerText.includes('Claude la marcó bloqueada: falta acceso a la base de staging')`);
+      await page.eval(`${item(db.key)}.querySelector('[data-value="discarded"]').click(), true`);
+      await until("descartada a mano", `(async () => (await ${tasks}).find((t) => t.key === '${db.key}').mark?.by === 'user')()`);
+      // Desplegada sigue a la vista, atenuada; al plegarla sale de «Abiertas».
+      await until("atenuada", `${item(db.key)}.classList.contains('done') && ${item(db.key)}.innerText.includes('Descartada')`);
+      await page.eval(`${item(db.key)}.querySelector('.tk-row').click(), true`);
+      await until("fuera de las abiertas", `!${item(db.key)}`);
+      await page.eval(`${item(csv.key)}.querySelector('.tk-row').click(), true`);
+      await until("intento preparado para abrir", `!!__e2e.btn('Abrir ${csv.attempts[0].name}')`);
+      if (KEEP) await page.shot(join(tmp, "tareas.png"));
+      // Con la sesión abierta, una tarea se pide en ella: no se pierde la conversación ni salta
+      // «la sesión ya está activa», y al enviar el intento pasa a ser de la tarea.
+      const other = after.find((t) => t.title === "Otra");
+      await page.eval(`${item(other.key)}.querySelector('.tk-row').click(), true`);
+      await until("pedir en la sesión", `!!__e2e.btn('Pedir en la sesión', ${item(other.key)})`);
+      await page.eval(`__e2e.click('Pedir en la sesión', ${item(other.key)}), true`);
+      await until("petición en la sesión abierta", `document.querySelector('.ag-compose textarea')?.value.startsWith('Trabaja en la tarea ${other.key}: Otra') && __e2e.rows().some((r) => r.includes('Creé '))`);
+      if (await page.eval("!!document.querySelector('.ag-error')")) throw new Error("error al pedir en la sesión: " + (await page.eval("document.querySelector('.ag-error').innerText")));
+      // Un texto largo hace crecer la caja hasta un tope y se desplaza dentro; la barra y Enviar
+      // siguen en la caja, debajo del texto, y nada se sale del panel.
+      const typeInto = (v) => `(() => { const t = document.querySelector('.ag-compose textarea'); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(t, ${v}); t.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`;
+      const pedido = await page.eval("document.querySelector('.ag-compose textarea').value");
+      const h0 = await page.eval("document.querySelector('.ag-compose textarea').offsetHeight");
+      await page.eval(typeInto("Array.from({ length: 40 }, (_, i) => 'línea ' + (i + 1) + ' de un texto largo pegado en el compositor').join('\\n')"));
+      await until("la caja crece con tope", `(() => { const t = document.querySelector('.ag-compose textarea'), box = t.closest('.ag-box'), pane = t.closest('.dv-content-container').getBoundingClientRect(), b = box.getBoundingClientRect(), send = box.querySelector('.ag-send').getBoundingClientRect(); return t.offsetHeight > ${h0} + 40 && t.scrollHeight > t.clientHeight && getComputedStyle(t).overflowY === 'auto' && b.bottom <= pane.bottom + 1 && send.top >= t.getBoundingClientRect().bottom && document.querySelector('.ag-list').clientHeight > 80; })()`);
+      if (KEEP) await page.shot(join(tmp, "compositor.png"));
+      await page.eval(typeInto(JSON.stringify(pedido)));
+      await until("la caja vuelve a su tamaño", `document.querySelector('.ag-compose textarea').offsetHeight < ${h0} + 60`);
+      await page.eval("__e2e.click('Enviar'), true");
+      await until("aprobación en la misma sesión", "!!document.querySelector('.ag-approval')");
+      await page.eval("__e2e.click('Permitir una vez', document.querySelector('.ag-approval')), true");
+      await until("turno terminado", "__e2e.state() === 'Lista' && __e2e.rows().some((r) => r.includes('Creé '))");
+      await until("intento de la tarea", `(async () => (await ${tasks}).find((t) => t.key === '${other.key}').state === 'running')()`);
+      await until("tarea en la sesión", `document.querySelector('.ag-task-row')?.innerText.includes('${other.key}')`);
+      await page.eval("[...document.querySelectorAll('.nav .row')].find((e) => e.querySelector('.nav-label')?.textContent === 'Sesión').click(), true");
+      await page.eval("__e2e.click('Cerrar la sesión'), true");
+      await until("sesión cerrada", "__e2e.state() === 'Sin sesión'");
+      // Volver al intento anterior desde la navegación.
+      await page.eval(`[...document.querySelectorAll('.nav .row.attempt')].find((r) => r.innerText.includes(${JSON.stringify(TASK)})).click(), true`);
+      await until("intento anterior mostrado", `document.querySelector('.ag-attempt-pick')?.selectedOptions[0]?.textContent.startsWith('${TASK}-1')`);
+    });
+
+    await step("navegación en su ancho mínimo: la pestaña se ve entera", async () => {
+      // Antes (mínimo de 180 px) dockview mandaba la pestaña al desplegable: «Proye ⌄ 1» (P2-I).
+      const sashes = "[...document.querySelectorAll('.dv-horizontal > .dv-sash-container > .dv-sash.dv-enabled')]";
+      const geo = await page.eval(`(() => {
+        const nav = document.querySelector('.nav').closest('.dv-groupview').getBoundingClientRect();
+        const all = ${sashes};
+        const i = all.findIndex((e) => { const b = e.getBoundingClientRect(); return Math.abs(b.left + b.width / 2 - nav.right) < 8; });
+        const b = all[i].getBoundingClientRect();
+        return { i, x: b.left + b.width / 2, y: b.top + b.height / 2 };
+      })()`);
+      const mouse = (type, x, y) => page.call("Input.dispatchMouseEvent", { type, x, y, button: "left", buttons: type === "mouseReleased" ? 0 : 1, clickCount: 1 });
+      await mouse("mousePressed", geo.x, geo.y);
+      for (let x = geo.x; x >= 0; x -= 20) await mouse("mouseMoved", x, geo.y);
+      await mouse("mouseReleased", 0, geo.y);
+      await sleep(300);
+      const m = await page.eval(`(() => {
+        const g = document.querySelector('.nav').closest('.dv-groupview');
+        const tab = g.querySelector('.dv-tab').getBoundingClientRect(), acts = g.querySelector('.grp-actions').getBoundingClientRect();
+        const dropdown = [...g.querySelectorAll('.dv-tabs-overflow-dropdown-default')].some((e) => e.getBoundingClientRect().width > 0);
+        return { width: Math.round(g.getBoundingClientRect().width), tabEnd: Math.round(tab.right), actions: Math.round(acts.left), dropdown, text: g.querySelector('.dv-tab').innerText.trim() };
+      })()`);
+      log(`    navegación al mínimo: ${JSON.stringify(m)}`);
+      if (KEEP) await page.shot(join(tmp, "nav-minimo.png"));
+      if (m.dropdown || m.tabEnd > m.actions + 1 || !m.text.startsWith("Proyecto")) throw new Error("pestaña de la navegación cortada al mínimo: " + JSON.stringify(m));
+      // Vuelve a su ancho con el mismo divisor.
+      const now = await page.eval(`(() => { const b = ${sashes}[${geo.i}].getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.top + b.height / 2 }; })()`);
+      await mouse("mousePressed", now.x, now.y);
+      for (let x = now.x; x <= geo.x; x += 20) await mouse("mouseMoved", x, now.y);
+      await mouse("mouseMoved", geo.x, now.y);
+      await mouse("mouseReleased", geo.x, now.y);
+      await sleep(300);
     });
 
     await step("ajustes: shell y servicios del proyecto desde la interfaz", async () => {
@@ -512,7 +847,10 @@ async function main() {
       await page.eval("__e2e.openProjects(), true");
       await until("menú de proyectos", "!!document.querySelector('.pj-menu [role=menuitemradio]')");
       await page.eval("[...document.querySelectorAll('.pj-menu [role=menuitemradio]')].find((b) => b.textContent.startsWith('E2E')).click(), true");
-      await until("de vuelta en E2E", `document.querySelector('.pj-btn .pj-name')?.textContent === 'E2E' && __e2e.taskState(${JSON.stringify(TASK)}) === 'Cerrada'`);
+      await until("de vuelta en E2E", "document.querySelector('.pj-btn .pj-name')?.textContent === 'E2E'");
+      // Las cerradas no están en «Abiertas», el filtro por defecto: se miran en «Todas».
+      await page.eval("[...document.querySelectorAll('.tk-filter button')].find((b) => b.textContent.startsWith('Todas')).click(), true");
+      await until("tarea cerrada en Todas", `__e2e.taskState(${JSON.stringify(TASK)}) === 'Cerrada'`);
       // Quitar el segundo: deja de estar en la lista y su carpeta sigue en disco.
       await page.eval("window.confirm = () => true, __e2e.openProjects(), true");
       await until("menú de proyectos", "!!__e2e.btn('Quitar Segundo')");
