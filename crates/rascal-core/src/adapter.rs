@@ -78,11 +78,91 @@ pub struct AgentItem {
     pub command: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub exit_code: Option<i64>,
+    /// Herramienta de Claude que lo produjo (`Read`, `Edit`, `mcp__…`): la UI resume con ella
+    /// («Leyó 2 archivos, editó flow.mjs»).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool: Option<String>,
+    /// Archivo que lee o cambia, si lo hay.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// Líneas añadidas y quitadas por un cambio de archivo (calculadas de la entrada de la herramienta).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub added: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub removed: Option<u32>,
+    /// Imágenes del resultado (una captura leída con `Read`, la de una herramienta MCP…). El
+    /// núcleo las trae en base64; la app las guarda en disco y deja solo la ruta.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<ItemImage>,
+    /// Lo que la herramienta dice que hace (`description` de Bash): la línea viva de la acción
+    /// en curso.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Lista de tareas del agente (`TodoWrite`): la UI muestra la última como tarjeta.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub todos: Vec<AgentTodo>,
+}
+
+/// Una tarea de la lista del agente.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentTodo {
+    pub content: String,
+    /// `pending`, `in_progress` o `completed`.
+    pub status: String,
+    /// Forma en gerundio («Ejecutando las pruebas»), para la acción en curso.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub active_form: String,
+}
+
+/// Imagen de un resultado de herramienta.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ItemImage {
+    pub media_type: String,
+    /// Base64 tal como llega; vacío cuando ya está guardada en `path`.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub data: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
 }
 
 impl AgentItem {
-    fn new(id: impl Into<String>, kind: &str, status: &str, text: impl Into<String>) -> Self {
-        AgentItem { id: id.into(), kind: kind.into(), status: status.into(), text: text.into(), command: None, exit_code: None }
+    pub fn new(id: impl Into<String>, kind: &str, status: &str, text: impl Into<String>) -> Self {
+        AgentItem {
+            id: id.into(),
+            kind: kind.into(),
+            status: status.into(),
+            text: text.into(),
+            command: None,
+            exit_code: None,
+            tool: None,
+            path: None,
+            added: None,
+            removed: None,
+            images: Vec::new(),
+            title: None,
+            todos: Vec::new(),
+        }
+    }
+}
+
+/// Líneas de un texto, como las cuenta un diff (un final sin salto de línea cuenta).
+fn line_count(s: &str) -> u32 {
+    if s.is_empty() { 0 } else { s.lines().count() as u32 }
+}
+
+/// Líneas añadidas y quitadas por una herramienta de archivo, a partir de su entrada.
+fn edit_stats(name: &str, input: &Value) -> Option<(u32, u32)> {
+    let s = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
+    match name {
+        "Write" => Some((line_count(&s(input, "content")), 0)),
+        "Edit" => Some((line_count(&s(input, "new_string")), line_count(&s(input, "old_string")))),
+        "MultiEdit" => {
+            let edits = input.get("edits")?.as_array()?;
+            Some(edits.iter().fold((0, 0), |(a, d), e| (a + line_count(&s(e, "new_string")), d + line_count(&s(e, "old_string")))))
+        }
+        _ => None,
     }
 }
 
@@ -612,7 +692,10 @@ pub fn codex_item(item: &Value) -> Option<AgentItem> {
         }
         _ => return None,
     };
-    Some(AgentItem { id, kind: kind.into(), status, text, command, exit_code: item.get("exitCode").and_then(Value::as_i64) })
+    let mut out = AgentItem::new(id, kind, &status, text);
+    out.command = command;
+    out.exit_code = item.get("exitCode").and_then(Value::as_i64);
+    Some(out)
 }
 
 fn codex_notification(method: &str, params: &Value) -> Option<AgentEvent> {
@@ -860,10 +943,13 @@ impl ClaudeAgent {
                 "user" => {
                     let interrupting = *self.interrupting.lock().unwrap();
                     let mut tools = self.tools.lock().unwrap();
+                    let mut images = claude_result_images(&message);
                     claude_tool_results(&message)
                         .into_iter()
                         .filter_map(|(id, text, is_error)| {
                             let mut item = tools.remove(&id)?;
+                            item.images = images.iter().filter(|(i, _)| *i == id).map(|(_, img)| img.clone()).collect();
+                            images.retain(|(i, _)| *i != id);
                             item.status = match (is_error, interrupting) {
                                 (false, _) => "completed".into(),
                                 (true, true) => "stopped".into(),
@@ -1114,11 +1200,55 @@ pub fn claude_assistant(message: &Value) -> Vec<AgentItem> {
                 if item.command.is_none() && item.kind == "command" {
                     item.command = Some(name.to_string());
                 }
+                item.tool = Some(name.to_string());
+                item.path = input.get("file_path").or_else(|| input.get("notebook_path")).and_then(Value::as_str).map(str::to_string);
+                item.title = input.get("description").and_then(Value::as_str).filter(|d| !d.trim().is_empty()).map(|d| d.chars().take(160).collect());
+                if name == "TodoWrite" {
+                    item.todos = input
+                        .get("todos")
+                        .and_then(Value::as_array)
+                        .map(|t| {
+                            t.iter()
+                                .filter_map(|t| {
+                                    Some(AgentTodo {
+                                        content: t.get("content")?.as_str()?.to_string(),
+                                        status: t.get("status").and_then(Value::as_str).unwrap_or("pending").to_string(),
+                                        active_form: t.get("activeForm").and_then(Value::as_str).unwrap_or_default().to_string(),
+                                    })
+                                })
+                                .take(30)
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                }
+                if let Some((a, d)) = edit_stats(name, &input) {
+                    item.added = Some(a);
+                    item.removed = Some(d);
+                }
                 Some(item)
             }
             _ => None,
         })
         .collect()
+}
+
+/// Imágenes en base64 del contenido de un `tool_result` (como mucho 4, de 8 MiB cada una).
+pub fn claude_result_images(message: &Value) -> Vec<(String, ItemImage)> {
+    let Some(content) = message.pointer("/message/content").and_then(Value::as_array) else { return Vec::new() };
+    let mut out = Vec::new();
+    for b in content.iter().filter(|b| b.get("type").and_then(Value::as_str) == Some("tool_result")) {
+        let Some(id) = b.get("tool_use_id").and_then(Value::as_str) else { continue };
+        let Some(parts) = b.get("content").and_then(Value::as_array) else { continue };
+        for p in parts.iter().filter(|p| p.get("type").and_then(Value::as_str) == Some("image")).take(4) {
+            let src = &p["source"];
+            let (Some("base64"), Some(media), Some(data)) = (src["type"].as_str(), src["media_type"].as_str(), src["data"].as_str()) else { continue };
+            if !media.starts_with("image/") || data.len() > 8 * 1024 * 1024 * 4 / 3 {
+                continue;
+            }
+            out.push((id.to_string(), ItemImage { media_type: media.to_string(), data: data.to_string(), path: None }));
+        }
+    }
+    out
 }
 
 /// Resultados de herramientas en un mensaje `user`: `(tool_use_id, texto, es_error)`.
@@ -1176,6 +1306,40 @@ mod tests {
         let items = claude_assistant(&rascal);
         assert_eq!(items[0].command.as_deref(), Some("Tareas · RAS-3 → bloqueada"));
         assert_eq!(items[1].command.as_deref(), Some("Tareas · crear «Login»"));
+    }
+
+    #[test]
+    fn claude_items_carry_tool_path_stats_and_images() {
+        let msg = json!({ "message": { "id": "m", "content": [
+            { "type": "tool_use", "id": "e1", "name": "Edit", "input": { "file_path": "a.rs", "old_string": "x\ny", "new_string": "x\ny\nz" } },
+            { "type": "tool_use", "id": "w1", "name": "Write", "input": { "file_path": "b.txt", "content": "uno\ndos\n" } },
+            { "type": "tool_use", "id": "r1", "name": "Read", "input": { "file_path": "shot.png" } },
+        ] } });
+        let items = claude_assistant(&msg);
+        assert_eq!((items[0].tool.as_deref(), items[0].path.as_deref(), items[0].added, items[0].removed), (Some("Edit"), Some("a.rs"), Some(3), Some(2)));
+        assert_eq!((items[1].added, items[1].removed), (Some(2), Some(0)));
+        assert_eq!((items[2].tool.as_deref(), items[2].path.as_deref(), items[2].added), (Some("Read"), Some("shot.png"), None));
+        let res = json!({ "message": { "content": [
+            { "type": "tool_result", "tool_use_id": "r1", "content": [
+                { "type": "image", "source": { "type": "base64", "media_type": "image/png", "data": "iVBORw0KGgo=" } },
+                { "type": "image", "source": { "type": "url", "url": "http://x" } },
+            ] },
+            { "type": "tool_result", "tool_use_id": "e1", "content": "ok" },
+        ] } });
+        let todo = json!({ "message": { "id": "m3", "content": [
+            { "type": "tool_use", "id": "t9", "name": "TodoWrite", "input": { "todos": [
+                { "content": "Leer el código", "status": "completed", "activeForm": "Leyendo el código" },
+                { "content": "Cambiarlo", "status": "in_progress", "activeForm": "Cambiándolo" },
+            ] } },
+            { "type": "tool_use", "id": "b9", "name": "Bash", "input": { "command": "pnpm test", "description": "Ejecuta las pruebas" } },
+        ] } });
+        let t = claude_assistant(&todo);
+        assert_eq!(t[0].todos.len(), 2);
+        assert_eq!((t[0].todos[1].status.as_str(), t[0].todos[1].active_form.as_str()), ("in_progress", "Cambiándolo"));
+        assert_eq!(t[1].title.as_deref(), Some("Ejecuta las pruebas"));
+        let imgs = claude_result_images(&res);
+        assert_eq!(imgs.len(), 1);
+        assert_eq!((imgs[0].0.as_str(), imgs[0].1.media_type.as_str(), imgs[0].1.data.as_str()), ("r1", "image/png", "iVBORw0KGgo="));
     }
 
     #[test]

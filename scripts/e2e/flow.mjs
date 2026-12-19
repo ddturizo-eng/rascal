@@ -429,6 +429,9 @@ async function main() {
         }
         throw new Error(`el editor no recibió ${folder}: ${existsSync(editorLog) ? readFileSync(editorLog, "utf8") : "(sin llamadas)"}`);
       };
+      // Va en «⋯» de la cabecera.
+      await page.eval("document.querySelector('.ag-head button[aria-label=\"Más opciones\"]').click(), true");
+      await until("menú ⋯ abierto", "!!__e2e.btn('Abrir el intento en VS Code')");
       await page.eval("__e2e.click('Abrir el intento en VS Code'), true");
       await opened(worktree);
       await page.eval("__e2e.click('Abrir el proyecto en VS Code'), true");
@@ -632,6 +635,9 @@ async function main() {
       // El comando no cabe en el resumen (elipsis); desplegado se lee entero, ajustado y con copiar.
       const tool = "[...document.querySelectorAll('.ag-tool')].find((t) => t.querySelector('summary code')?.title.includes('--no-cache'))";
       await until("comando largo en la conversación", `(() => { const t = ${tool}; return !!t && t.querySelector('.ag-tool-state').textContent === 'terminado'; })()`);
+      // La acción va dentro de su línea gris: se despliega primero.
+      await page.eval(`(${tool}).closest('.ag-line').querySelector('summary').click(), true`);
+      await until("línea desplegada", `(${tool}).closest('.ag-line').open`);
       const cut = await page.eval(`(() => { const c = (${tool}).querySelector('summary code'); return c.scrollWidth > c.clientWidth; })()`);
       if (!cut) throw new Error("el comando largo no se corta en el resumen: la prueba no prueba nada");
       await page.eval(`(${tool}).querySelector('summary').click(), true`);
@@ -715,10 +721,10 @@ async function main() {
       // Vio las seis herramientas, la tarea cerrada de antes, sin pedir permiso y con el contexto de Rascal.
       for (const want of ["tasks_list", "task_start", `${TASK} [closed]`, "Permisos: mcp__rascal", "Contexto: sí"]) if (!reply.includes(want)) throw new Error(`falta «${want}» en: ${reply}`);
       // Lo hecho se ve en la conversación con nombres legibles, sin aprobaciones pendientes.
-      // Las cinco acciones seguidas van en un grupo plegado (P2-G): recuento, sin fallos y la última;
-      // al abrirlo se ven todas con nombres legibles.
-      const group = "[...document.querySelectorAll('.ag-tool-group')].find((g) => g.textContent.includes('Tareas · crear «Exportar CSV»'))";
-      await until("acciones agrupadas y plegadas", `(() => { const g = ${group}; return !!g && !g.open && g.querySelector('.ag-group-count').textContent === '5 acciones' && !g.querySelector('.ag-group-failed') && g.querySelector('.ag-group-last').textContent.includes('preparar un intento'); })()`);
+      // Las cinco acciones seguidas son una línea gris plegada, en lenguaje normal y sin fallos;
+      // al abrirla se ven todas con nombres legibles.
+      const group = "[...document.querySelectorAll('.ag-line')].find((g) => g.textContent.includes('Tareas · crear «Exportar CSV»'))";
+      await until("acciones en una línea plegada", `(() => { const g = ${group}; return !!g && !g.open && g.querySelector('.ag-line-text').textContent === 'Gestionó tareas (5)' && !g.classList.contains('bad'); })()`);
       if (KEEP) await page.eval(`(${group}).scrollIntoView({ block: 'center' }), true`), await page.shot(join(tmp, "grupo.png"));
       await page.eval(`(${group}).querySelector('summary').click(), true`);
       await until("herramientas en la conversación", "__e2e.rows().some((r) => r.includes('Tareas · crear «Exportar CSV»')) && __e2e.rows().some((r) => r.includes('→ bloqueada'))");
@@ -773,6 +779,41 @@ async function main() {
       // Volver al intento anterior desde la navegación.
       await page.eval(`[...document.querySelectorAll('.nav .row.attempt')].find((r) => r.innerText.includes(${JSON.stringify(TASK)})).click(), true`);
       await until("intento anterior mostrado", `document.querySelector('.ag-attempt-pick')?.selectedOptions[0]?.textContent.startsWith('${TASK}-1')`);
+    });
+
+    await step("conversación como en Claude: tareas, captura a la vista, acción en curso, cambios y respuestas", async () => {
+      await page.eval("__e2e.type(document.querySelector('.ag-compose textarea'), '/captura'), true");
+      await sleep(100);
+      await page.eval("__e2e.click('Enviar'), true");
+      // Mientras corre el comando, la línea dice lo que hace y cuánto lleva.
+      const live = await until("acción en curso con su tiempo", "(() => { const l = document.querySelector('.ag-line.live'); return l && /^\\d+ s$/.test(l.querySelector('.ag-line-time')?.textContent ?? '') ? l.querySelector('.ag-line-text').textContent : null; })()");
+      if (live !== "Pasa las pruebas de la interfaz") throw new Error("línea viva: " + live);
+      await until("lista de tareas en curso", "document.querySelectorAll('.ag-todos').length === 1 && document.querySelector('.ag-todos header b').textContent === 'Pasando las pruebas'");
+      // La captura leída se ve a tamaño de lectura.
+      await until("captura a la vista", "(() => { const i = document.querySelector('.ag-line-wrap .ag-img img'); return !!i && i.complete && i.naturalWidth === 320; })()");
+      await until("turno terminado", "__e2e.state() === 'Lista' && __e2e.rows().some((r) => r.includes('las pruebas pasan'))");
+      const line = await page.eval("[...document.querySelectorAll('.ag-line-text')].map((e) => e.textContent).find((t) => t.includes('captura.png'))");
+      if (line !== "Leyó captura.png, editó app.css, creó nuevo.ts, ejecutó un comando") throw new Error("línea de acciones: " + line);
+      const stats = await page.eval("[...document.querySelectorAll('.ag-line')].find((l) => l.textContent.includes('captura.png')).querySelector('.ag-stats').textContent");
+      if (stats !== "+7 −2") throw new Error("cifras de la línea: " + stats);
+      if ((await page.eval("document.querySelector('.ag-todos header span').textContent")) !== "3 de 3") throw new Error("tareas sin terminar");
+      // Tarjeta de cambios al final del turno.
+      const card = await until("tarjeta de cambios", "(() => { const c = [...document.querySelectorAll('.ag-changes')].pop(); return c ? c.innerText.replace(/\\s+/g, ' ') : null; })()");
+      if (!card.includes("Se modificaron 2 archivos +7 −2") || !card.includes("app.css") || !card.includes("nuevo.ts")) throw new Error("tarjeta: " + card);
+      // Respuestas rápidas a la pregunta final: rellenan el compositor y se apartan.
+      await until("respuestas rápidas", "JSON.stringify([...document.querySelectorAll('.ag-replies .tb-btn:not(.icon)')].map((b) => b.textContent)) === JSON.stringify(['Lo pruebas primero', 'Lo mergeo ya'])");
+      if (KEEP) {
+        await page.eval("document.querySelector('.ag-list').scrollTop = 1e9, true"), await sleep(200), await page.shot(join(tmp, "conversacion.png"));
+        await page.eval("document.querySelector('.ag-line-wrap .ag-img').scrollIntoView({ block: 'center' }), true"), await sleep(200), await page.shot(join(tmp, "conversacion-captura.png"));
+      }
+      await page.eval("__e2e.click('Lo pruebas primero'), true");
+      await until("respuesta en el compositor", "document.querySelector('.ag-compose textarea').value === 'Lo pruebas primero' && !document.querySelector('.ag-replies')");
+      await page.eval("__e2e.type(document.querySelector('.ag-compose textarea'), ''), true");
+      // La captura se amplía encima de todo y se cierra con Escape.
+      await page.eval("document.querySelector('.ag-line-wrap .ag-img').click(), true");
+      await until("captura ampliada", "!!document.querySelector('.ag-lightbox img')");
+      for (const type of ["keyDown", "keyUp"]) await page.call("Input.dispatchKeyEvent", { type, key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+      await until("captura cerrada", "!document.querySelector('.ag-lightbox')");
     });
 
     await step("navegación en su ancho mínimo: la pestaña se ve entera", async () => {

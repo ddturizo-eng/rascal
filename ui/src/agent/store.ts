@@ -37,6 +37,24 @@ export interface Item {
   text: string;
   command?: string;
   exitCode?: number;
+  /** Herramienta de Claude que lo produjo (`Read`, `Edit`, `TodoWrite`, `mcp__…`). */
+  tool?: string;
+  /** Archivo que lee o cambia. */
+  path?: string;
+  added?: number;
+  removed?: number;
+  /** Imágenes del resultado, ya guardadas en disco por la app. */
+  images?: { mediaType: string; path: string }[];
+  /** Lo que la herramienta dice que hace (`description` de Bash). */
+  title?: string;
+  /** Lista de tareas del agente (`TodoWrite`). */
+  todos?: AgentTodo[];
+}
+
+export interface AgentTodo {
+  content: string;
+  status: "pending" | "in_progress" | "completed";
+  activeForm?: string;
 }
 
 export interface Approval {
