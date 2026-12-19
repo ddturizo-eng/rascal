@@ -16,6 +16,7 @@ import { ProjectSwitcher } from "./ProjectSwitcher";
 import { AppearanceMenu } from "./appearance";
 import { ServicesPanel } from "./services/ServicesPanel";
 import { AgentPanel } from "./agent/AgentPanel";
+import { ReviewPanel } from "./agent/ReviewPanel";
 import { TasksPanel } from "./tasks/TasksPanel";
 import { openPanel, setNewTerminal, setOpenPanel } from "./panels";
 import { NavPanel } from "./NavPanel";
@@ -73,6 +74,7 @@ const components: Record<string, React.FunctionComponent<IDockviewPanelProps>> =
   terminal: TerminalPanel,
   services: ServicesPanel,
   session: AgentPanel,
+  review: ReviewPanel,
   tasks: TasksPanel,
   settings: SettingsPanel,
   // Marcadores de layouts guardados antes de que existieran Tareas y el diff en Sesión: se
@@ -84,9 +86,9 @@ const components: Record<string, React.FunctionComponent<IDockviewPanelProps>> =
   preview: () => <Placeholder title="Vista previa" hint="Llega con el spike 6: la app del proyecto en desarrollo, junto a sus referencias." />,
 };
 
-const PANEL_TITLE: Record<string, string> = { services: "Servicios", session: "Sesión", tasks: "Tareas", nav: "Proyecto", settings: "Ajustes" };
+const PANEL_TITLE: Record<string, string> = { services: "Servicios", session: "Sesión", review: "Revisión", tasks: "Tareas", nav: "Proyecto", settings: "Ajustes" };
 /** Paneles únicos que el menú de espacios ofrece abrir, en orden. */
-const OPENABLE = ["nav", "session", "tasks", "services", "settings"];
+const OPENABLE = ["nav", "session", "review", "tasks", "services", "settings"];
 
 /** Tras cargar un layout guardado: renombra los marcadores antiguos o los quita si su
  *  sustituto ya está, y aplica los mínimos. */
@@ -102,8 +104,29 @@ function migrateLegacy(api: DockviewApi, activity: Activity) {
       panel.api.setTitle(PANEL_TITLE[target]);
     }
   }
+  if (activity === "review") addReviewOnce(api);
   applyConstraints(api);
   requestAnimationFrame(() => balanceOnce(api, activity));
+}
+
+/** Una vez: los layouts de Review guardados antes del panel Revisión lo reciben como pestaña
+ *  delante de Sesión. Si después el usuario lo cierra, no vuelve solo. */
+function addReviewOnce(api: DockviewApi) {
+  const flag = "rascal.layout.review-panel.v1";
+  try {
+    if (localStorage.getItem(flag)) return;
+    localStorage.setItem(flag, "1");
+  } catch {
+    return;
+  }
+  if (api.panels.some((p) => p.api.component === "review")) return;
+  const session = api.panels.find((p) => componentOf(p.api.component) === "session");
+  api.addPanel({
+    id: "review",
+    component: "review",
+    title: PANEL_TITLE.review,
+    position: session ? { referencePanel: session.id, direction: "within" } : undefined,
+  });
 }
 
 /** Una vez por actividad: los layouts guardados antes de quitar Detalle dejaron a Sesión más
@@ -136,9 +159,12 @@ function buildDefault(api: DockviewApi, activity: Activity) {
     api.addPanel({ id: "services", component: "services", title: "Servicios", position: { referencePanel: "term-1", direction: "within" } });
     api.getPanel("term-1")?.api.setActive();
   } else if (activity === "review") {
-    // Revisar = el intento (cambios, diff y check viven en Sesión) junto a sus tareas.
-    api.addPanel({ id: "session", component: "session", title: "Sesión" });
-    api.addPanel({ id: "tasks", component: "tasks", title: "Tareas", position: { referencePanel: "session", direction: "right" }, initialWidth: 340 });
+    // Revisar = el panel Revisión (archivos, diff con comentarios, check y veredicto) delante,
+    // la conversación del intento como pestaña detrás y sus tareas al lado.
+    api.addPanel({ id: "review", component: "review", title: "Revisión" });
+    api.addPanel({ id: "session", component: "session", title: "Sesión", position: { referencePanel: "review", direction: "within" } });
+    api.addPanel({ id: "tasks", component: "tasks", title: "Tareas", position: { referencePanel: "review", direction: "right" }, initialWidth: 320 });
+    api.getPanel("review")?.api.setActive();
   } else {
     api.addPanel({ id: "refs", component: "refs", title: "Referencias" });
     api.addPanel({ id: "preview", component: "preview", title: "Preview", position: { referencePanel: "refs", direction: "right" } });
