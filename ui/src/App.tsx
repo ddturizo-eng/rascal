@@ -16,6 +16,8 @@ import { ProjectSwitcher } from "./ProjectSwitcher";
 import { AppearanceMenu } from "./appearance";
 import { ServicesPanel } from "./services/ServicesPanel";
 import { AgentPanel } from "./agent/AgentPanel";
+import { RefsPanel } from "./design/RefsPanel";
+import { PreviewPanel } from "./design/PreviewPanel";
 import { ReviewPanel } from "./agent/ReviewPanel";
 import { TasksPanel } from "./tasks/TasksPanel";
 import { openPanel, setNewTerminal, setOpenPanel } from "./panels";
@@ -58,17 +60,6 @@ const theme: DockviewTheme = {
   gap: 6,
 };
 
-function Placeholder({ title, hint }: { title: string; hint: string }) {
-  return (
-    <div className="empty">
-      <div>
-        <b>{title}</b>
-        {hint}
-      </div>
-    </div>
-  );
-}
-
 const components: Record<string, React.FunctionComponent<IDockviewPanelProps>> = {
   nav: NavPanel,
   terminal: TerminalPanel,
@@ -82,11 +73,11 @@ const components: Record<string, React.FunctionComponent<IDockviewPanelProps>> =
   detail: TasksPanel,
   diff: AgentPanel,
   checks: TasksPanel,
-  refs: () => <Placeholder title="Referencias" hint="Llega con el spike 6: navegador con tu perfil para guardar referencias de Behance, Dribbble o Mobbin." />,
-  preview: () => <Placeholder title="Vista previa" hint="Llega con el spike 6: la app del proyecto en desarrollo, junto a sus referencias." />,
+  refs: RefsPanel,
+  preview: PreviewPanel,
 };
 
-const PANEL_TITLE: Record<string, string> = { services: "Servicios", session: "Sesión", review: "Revisión", tasks: "Tareas", nav: "Proyecto", settings: "Ajustes" };
+const PANEL_TITLE: Record<string, string> = { services: "Servicios", session: "Sesión", review: "Revisión", tasks: "Tareas", nav: "Proyecto", settings: "Ajustes", refs: "Referencias", preview: "Preview" };
 /** Paneles únicos que el menú de espacios ofrece abrir, en orden. */
 const OPENABLE = ["nav", "session", "review", "tasks", "services", "settings"];
 

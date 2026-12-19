@@ -52,6 +52,13 @@ export interface Approval {
 }
 
 /** Espejo de `rascal_core::attempt::Attempt`. */
+/** Borrador propuesto al compositor desde otro panel. */
+export interface ComposeAsk {
+  text: string;
+  files: string[];
+  at: number;
+}
+
 export interface Attempt {
   id: number;
   project: string;
@@ -163,6 +170,14 @@ interface AgentsState {
   askTask: (project: string, task: TaskAsk["task"], fresh: boolean) => void;
   takeTaskAsk: (project: string) => TaskAsk | undefined;
   /**
+   * Borrador que otro panel propone al compositor (Design → «Enviar a Claude»): texto que se
+   * añade a lo escrito y archivos que se adjuntan. El panel Sesión lo recoge al montarse o al
+   * cambiar.
+   */
+  composeAsk: Record<string, ComposeAsk | undefined>;
+  askCompose: (project: string, text: string, files: string[]) => void;
+  takeCompose: (project: string) => ComposeAsk | undefined;
+  /**
    * Envía `text` al agente y hace lo necesario antes: crear el intento (modo nuevo, o si no hay
    * uno que se pueda seguir) o abrir la sesión del intento mostrado. Devuelve `false` si no se
    * pudo empezar; la petición no se pierde: queda en `pending` hasta enviarse o devolverse.
@@ -238,6 +253,13 @@ export const useAgents = create<AgentsState>((set, get) => {
     takeTaskAsk: (project) => {
       const ask = get().taskAsk[project];
       if (ask) set((st) => ({ taskAsk: { ...st.taskAsk, [project]: undefined } }));
+      return ask;
+    },
+    composeAsk: {},
+    askCompose: (project, text, files) => set((st) => ({ composeAsk: { ...st.composeAsk, [project]: { text, files, at: Date.now() } } })),
+    takeCompose: (project) => {
+      const ask = get().composeAsk[project];
+      if (ask) set((st) => ({ composeAsk: { ...st.composeAsk, [project]: undefined } }));
       return ask;
     },
     ask: async (project, text, opts) => {

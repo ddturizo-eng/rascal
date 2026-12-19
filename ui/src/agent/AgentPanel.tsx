@@ -656,6 +656,20 @@ export function AgentPanel() {
     inputRef.current?.focus();
   };
 
+  // Design → «Enviar a Claude»: el texto se añade al borrador y las capturas se adjuntan.
+  const composeAsk = useAgents((s) => (project ? s.composeAsk[project] : undefined));
+  useEffect(() => {
+    if (!project || !composeAsk) return;
+    const ask = useAgents.getState().takeCompose(project);
+    if (!ask) return;
+    setDraft((d) => (d.trim() ? `${d.trim()}\n\n${ask.text}` : ask.text));
+    setAttachments((have) => [
+      ...have,
+      ...ask.files.filter((f) => !have.some((a) => a.kind === "file" && a.path === f)).map((path) => ({ kind: "file" as const, path })),
+    ]);
+    requestAnimationFrame(() => inputRef.current?.focus());
+  }, [project, composeAsk?.at]);
+
   // Tareas → Empezar: la petición se propone aquí. Con una sesión abierta (o un intento que
   // sigue), en ese intento; si no, en un intento nuevo de la tarea.
   const taskAsk = useAgents((s) => (project ? s.taskAsk[project] : undefined));
