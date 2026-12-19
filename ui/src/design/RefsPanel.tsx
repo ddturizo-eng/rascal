@@ -6,6 +6,7 @@ import { CROP_SCRIPT, evaluate, onPage, type PageState, useNativeView } from "./
 import { oklch } from "./palette";
 import { type DesignRef, hostOf, refRequest, sendToAgent, useDesignRefs } from "./refs";
 import { invoke } from "@tauri-apps/api/core";
+import { normalizeUrl } from "./url";
 
 /** Sitios de partida; cualquier dirección vale. */
 const SITES = [
@@ -17,15 +18,6 @@ const SITES = [
 ];
 
 const LAST_KEY = "rascal.design.refs.url";
-
-/** Lo escrito en la barra: con esquema, tal cual; sin él, https. */
-export function normalizeUrl(raw: string): string {
-  const t = raw.trim();
-  if (!t) return "";
-  if (/^https?:\/\//i.test(t)) return t;
-  if (/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(\/|$)/i.test(t)) return `http://${t}`;
-  return `https://${t}`;
-}
 
 /** Hook común: el panel está a la vista en su grupo del dock. */
 export function usePanelVisible(api: IDockviewPanelProps["api"]) {
@@ -131,7 +123,7 @@ export function RefsPanel({ api }: IDockviewPanelProps) {
         <button type="button" className="tb-btn icon" aria-label="Recargar" title="Recargar" disabled={!opened} onClick={() => void invoke("design_nav", { kind: "refs", action: "reload" })}>
           <RotateCw size={14} className={page.loading ? "spin" : undefined} />
         </button>
-        <input className="dz-url" aria-label="Dirección" placeholder="mobbin.com, dribbble.com/shots/…" value={address} onChange={(e) => setAddress(e.target.value)} spellCheck={false} />
+        <input className="dz-url" aria-label="Dirección" placeholder="Busca o escribe una dirección" value={address} onChange={(e) => setAddress(e.target.value)} spellCheck={false} />
         <button type="button" className="tb-btn" disabled={!opened || !project || !!busy} onClick={() => void capture(false)} title="Guarda lo que se ve ahora">
           <Camera size={14} /> Capturar
         </button>

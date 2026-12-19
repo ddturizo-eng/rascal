@@ -9,6 +9,7 @@
 //! rechaza abrir el origen de la propia interfaz de Rascal, que sí es local.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -16,8 +17,8 @@ use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tauri::ipc::Response;
-use tauri::webview::{NewWindowResponse, PageLoadEvent};
-use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, Rect, Url, WebviewBuilder, WebviewUrl};
+use tauri::webview::{NewWindowFeatures, NewWindowResponse, PageLoadEvent};
+use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, Rect, Url, WebviewBuilder, WebviewUrl, WebviewWindowBuilder};
 
 /// Etiqueta del webview de cada vista. Solo hay dos.
 fn label(kind: &str) -> Result<&'static str, String> {
@@ -76,13 +77,7 @@ pub async fn design_open(app: AppHandle, kind: String, url: String) -> Result<()
     let window = app.get_window("main").ok_or("no hay ventana principal")?;
     let handle = app.clone();
     let builder = WebviewBuilder::new(label, WebviewUrl::External(url))
-        // `target=_blank` y `window.open` se abren en la misma vista, sin ventanas sueltas.
-        .on_new_window(move |url, _| {
-            if let (Some(wv), Ok(url)) = (handle.get_webview(label), checked_url(&handle, url.as_str())) {
-                let _ = wv.navigate(url);
-            }
-            NewWindowResponse::Deny
-        })
+        .on_new_window(move |url, features| new_window(&handle, label, url, features))
         .on_page_load(|wv, p| {
             let _ = wv.emit("design://page", PageEvent { kind: kind_of(wv.label()), url: p.url().to_string(), loading: p.event() == PageLoadEvent::Started });
         })
@@ -94,6 +89,52 @@ pub async fn design_open(app: AppHandle, kind: String, url: String) -> Result<()
     #[cfg(windows)]
     cdp::listen_console(&app, &wv);
     Ok(())
+}
+
+static POPUPS: AtomicU32 = AtomicU32::new(0);
+
+/// `window.open` desde una vista. Con tamaño pedido (lo que hacen los inicios de sesión con
+/// Google, GitHub o Apple: `window.open(url, nombre, "width=…,height=…")`) es una ventana
+/// emergente de verdad: mismo entorno de WebView2 y `window.opener` intacto, para que la página
+/// reciba el resultado y la ventana se cierre sola. Sin tamaño (`target=_blank`), se abre en la
+/// misma vista en vez de soltar ventanas.
+fn new_window(app: &AppHandle, label: &str, url: Url, features: NewWindowFeatures) -> NewWindowResponse<tauri::Wry> {
+    if features.size().is_none() {
+        if let (Some(wv), Ok(url)) = (app.get_webview(label), checked_url(app, url.as_str())) {
+            let _ = wv.navigate(url);
+        }
+        return NewWindowResponse::Deny;
+    }
+    match popup(app, &url, features) {
+        Ok(window) => {
+            #[cfg(windows)]
+            cdp::close_on_request(&window);
+            NewWindowResponse::Create { window }
+        }
+        Err(_) => NewWindowResponse::Deny,
+    }
+}
+
+fn popup(app: &AppHandle, url: &Url, features: NewWindowFeatures) -> tauri::Result<tauri::WebviewWindow> {
+    let n = POPUPS.fetch_add(1, Ordering::Relaxed);
+    let centered = features.position().is_none();
+    // Sin URL inicial: WebView2 carga la petición en el webview que se le entrega.
+    let mut b = WebviewWindowBuilder::new(app, format!("design-popup-{n}"), WebviewUrl::External("about:blank".parse().expect("about:blank")))
+        .window_features(features)
+        .title(url.host_str().unwrap_or("Rascal"))
+        .min_inner_size(320.0, 240.0)
+        .on_document_title_changed(|w, title| {
+            let _ = w.set_title(&title);
+        })
+        // Una emergente que abre otra: en la misma ventana.
+        .on_new_window(|_, _| NewWindowResponse::Deny);
+    if centered {
+        b = b.center();
+    }
+    if let Some(main) = app.get_webview_window("main") {
+        b = b.parent(&main)?;
+    }
+    b.build()
 }
 
 /// Coloca la vista en píxeles físicos del área cliente, o la oculta.
@@ -308,7 +349,7 @@ pub fn design_ref_delete(app: AppHandle, project: String, id: String) -> Result<
 mod cdp {
     use super::*;
     use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2;
-    use webview2_com::{take_pwstr, CallDevToolsProtocolMethodCompletedHandler, DevToolsProtocolEventReceivedEventHandler};
+    use webview2_com::{take_pwstr, CallDevToolsProtocolMethodCompletedHandler, DevToolsProtocolEventReceivedEventHandler, WindowCloseRequestedEventHandler};
     use windows::core::{HSTRING, PWSTR};
 
     fn core(pw: &tauri::webview::PlatformWebview) -> windows::core::Result<ICoreWebView2> {
@@ -339,6 +380,27 @@ mod cdp {
             return rx;
         }
         rx
+    }
+
+    /// `window.close()` en una emergente (lo hacen al terminar el inicio de sesión): WebView2 lo
+    /// avisa con `WindowCloseRequested` y Tauri no lo atiende en estas ventanas; se cierra aquí.
+    pub fn close_on_request(window: &tauri::WebviewWindow) {
+        let w = window.clone();
+        let _ = window.with_webview(move |pw| {
+            let Ok(core) = core(&pw) else { return };
+            let handler = WindowCloseRequestedEventHandler::create(Box::new(move |_, _| {
+                // Fuera del manejador: cerrar dentro destruiría el webview que lo está llamando.
+                let w = w.clone();
+                std::thread::spawn(move || {
+                    let _ = w.destroy();
+                });
+                Ok(())
+            }));
+            let mut token = 0i64;
+            unsafe {
+                let _ = core.add_WindowCloseRequested(&handler, &mut token);
+            }
+        });
     }
 
     /// Consola de la página → evento `design://console` con nivel y texto.

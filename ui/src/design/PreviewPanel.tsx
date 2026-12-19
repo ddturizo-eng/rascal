@@ -6,7 +6,8 @@ import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { useCurrentProject, useProjectList } from "../projects";
 import { type Box, cdp, evaluate, gridScript, onPage, type PageState, useNativeView } from "./native";
 import { refRequest, sendToAgent, useDesignRefs } from "./refs";
-import { normalizeUrl, usePanelVisible } from "./RefsPanel";
+import { usePanelVisible } from "./RefsPanel";
+import { normalizeUrl } from "./url";
 
 type Viewport = "fill" | "mobile" | "tablet" | "desktop";
 const SIZES: Record<Exclude<Viewport, "fill">, { w: number; h: number; label: string }> = {

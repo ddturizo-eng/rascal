@@ -814,7 +814,12 @@ async function main() {
         <style>body{margin:0;background:#101012;color:#eee;font:16px system-ui}header{height:120px;background:#f05a28}main{padding:24px}</style>
         <header></header><main><h1>Pedidos</h1><p id="w"></p></main>
         <script>document.getElementById("w").textContent = innerWidth; console.error("fallo de prueba"); console.warn("aviso de prueba");</script>`;
-      const server = createServer((_, res) => res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(html));
+      // /login imita un inicio de sesión en ventana emergente: avisa a quien la abrió y se cierra.
+      const login = `<!doctype html><title>Entrar</title><p>Entrando…</p><script>opener.postMessage("sesion-ok", "*"); setTimeout(() => close(), 300);</script>`;
+      const otra = `<!doctype html><title>Otra</title><p>otra</p>`;
+      const server = createServer((req, res) =>
+        res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(req.url.startsWith("/login") ? login : req.url.startsWith("/otra") ? otra : html),
+      );
       await new Promise((r) => server.listen(0, "127.0.0.1", r));
       const url = `http://127.0.0.1:${server.address().port}/`;
       try {
@@ -882,6 +887,26 @@ async function main() {
             log(`    sin captura de la ventana: ${String(e.stderr ?? e).trim().split("\n")[0]}`);
           }
         }
+        // Inicio de sesión en ventana emergente: ventana real con window.opener, que se cierra sola.
+        const inRefs = async (expr) => (await inv("design_cdp", { kind: "refs", method: "Runtime.evaluate", params: { expression: expr, awaitPromise: true, returnByValue: true, userGesture: true } })).result?.value;
+        await inRefs("addEventListener('message', (e) => { document.title = 'recibido:' + e.data; }), true");
+        await inRefs("window.open('/login', 'entrar', 'width=480,height=560'), true");
+        let got = "";
+        for (let i = 0; i < 40 && got !== "recibido:sesion-ok"; i++) {
+          await sleep(150);
+          got = await inRefs("document.title");
+        }
+        if (got !== "recibido:sesion-ok") throw new Error("la emergente no llegó a window.opener: " + got);
+        const windows = async () => (await inv("plugin:window|get_all_windows", {})).filter((l) => l.startsWith("design-popup-"));
+        let left = await windows();
+        for (let i = 0; i < 20 && left.length; i++) await sleep(150), (left = await windows());
+        if (left.length) throw new Error("la emergente no se cerró: " + JSON.stringify(left));
+        if (!(await inv("design_url", { kind: "refs" })).endsWith("/")) throw new Error("la vista dejó su página al abrir la emergente");
+        // Sin tamaño (target=_blank): se abre en la misma vista.
+        await inRefs("window.open('/otra'), true");
+        await until("enlace en la misma vista", "document.querySelector(\".dz-url[aria-label='Dirección']\")?.value.endsWith('/otra')");
+        await page.eval("window.__TAURI_INTERNALS__.invoke('design_nav', { kind: 'refs', action: 'back' })");
+        await until("de vuelta en la página", "document.querySelector(\".dz-url[aria-label='Dirección']\")?.value.endsWith('/')");
         // A Claude desde la tarjeta: nota, paleta y la captura adjunta.
         await page.eval("(() => { const n = document.querySelector('.dz-ref .dz-note'); __e2e.type(n, 'Cabecera de color pleno'); n.dispatchEvent(new FocusEvent('blur')); return true; })()");
         await page.eval("__e2e.click('A Claude', document.querySelector('.dz-ref')), true");
