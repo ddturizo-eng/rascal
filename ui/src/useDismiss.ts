@@ -1,4 +1,5 @@
 import { type RefObject, useEffect, useRef } from "react";
+import { overlayOpened } from "./design/native";
 
 /**
  * Cierra un menú o diálogo emergente al pulsar fuera de `ref` o con Escape. Con Escape, si el
@@ -22,7 +23,10 @@ export function useDismiss(open: boolean, onClose: () => void, ref: RefObject<HT
     };
     addEventListener("mousedown", outside);
     addEventListener("keydown", esc);
+    // Abierto, oculta las vistas nativas de Design, que taparían el menú.
+    const closed = overlayOpened();
     return () => {
+      closed();
       removeEventListener("mousedown", outside);
       removeEventListener("keydown", esc);
     };

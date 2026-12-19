@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createConnection } from "node:net";
+import { createServer } from "node:http";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, "..", "..");
@@ -805,6 +806,93 @@ async function main() {
       await mouse("mouseMoved", geo.x, now.y);
       await mouse("mouseReleased", geo.x, now.y);
       await sleep(300);
+    });
+
+    await step("Design: Preview con viewport, consola y captura a Claude; Referencias con recorte y paleta", async () => {
+      // Página local: dos bloques de color, un error y un aviso de consola.
+      const html = `<!doctype html><meta name="viewport" content="width=device-width"><title>Pedidos</title>
+        <style>body{margin:0;background:#101012;color:#eee;font:16px system-ui}header{height:120px;background:#f05a28}main{padding:24px}</style>
+        <header></header><main><h1>Pedidos</h1><p id="w"></p></main>
+        <script>document.getElementById("w").textContent = innerWidth; console.error("fallo de prueba"); console.warn("aviso de prueba");</script>`;
+      const server = createServer((_, res) => res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(html));
+      await new Promise((r) => server.listen(0, "127.0.0.1", r));
+      const url = `http://127.0.0.1:${server.address().port}/`;
+      try {
+        await page.eval("__e2e.click('Design'), true");
+        await until("paneles de Design", "!!document.querySelector('.dz-url[aria-label=\\'Dirección de la app\\']') && !!document.querySelector('.dz-url[aria-label=\\'Dirección\\']')");
+        // Preview: abrir, consola con el error y el aviso.
+        await page.eval(`(() => { const i = document.querySelector(".dz-url[aria-label='Dirección de la app']"); __e2e.type(i, ${JSON.stringify(url)}); i.form.requestSubmit(); return true; })()`);
+        await until("consola de la Preview", "document.querySelector('.dz-console .dz-count.err')?.textContent === '1 error' && document.querySelector('.dz-console .dz-count.warn')?.textContent === '1 aviso'");
+        const inv = (cmd, args) => page.eval(`window.__TAURI_INTERNALS__.invoke(${JSON.stringify(cmd)}, ${JSON.stringify(args)})`);
+        const inPreview = async (expr) => (await inv("design_cdp", { kind: "preview", method: "Runtime.evaluate", params: { expression: expr, awaitPromise: true, returnByValue: true } })).result?.value;
+        // La página no puede usar Rascal: los comandos propios se rechazan desde un origen remoto.
+        const ipc = await inPreview("(async () => { try { await window.__TAURI_INTERNALS__.invoke('projects_list'); return 'permitido'; } catch (e) { return 'rechazado: ' + e; } })()");
+        if (!String(ipc).startsWith("rechazado")) throw new Error("la Preview pudo llamar a Rascal: " + ipc);
+        // Viewport móvil: la página se maqueta a 390 px.
+        await page.eval("document.querySelector('.dz-bar .seg button[aria-label^=\\'Móvil\\']').click(), true");
+        await until("viewport móvil", "document.querySelector('.dz-console .dz-scale')?.textContent.startsWith('390×844')");
+        await sleep(300);
+        await inv("design_nav", { kind: "preview", action: "reload" });
+        await sleep(800);
+        const w = await inPreview("document.getElementById('w').textContent");
+        if (w !== "390") throw new Error("ancho dentro de la Preview móvil: " + w);
+        // Rejilla de 8 px dentro de la página.
+        await page.eval("(() => { const s = document.querySelector('.dz-select[aria-label=Rejilla]'); s.value = '8px'; s.dispatchEvent(new Event('change', { bubbles: true })); return true; })()");
+        await until("rejilla", "document.querySelector('.dz-hint')?.textContent.includes('8 px')");
+        for (let i = 0; i < 20 && !(await inPreview("!!document.getElementById('__rascal_grid')")); i++) await sleep(150);
+        if (!(await inPreview("!!document.getElementById('__rascal_grid')"))) throw new Error("no se puso la rejilla en la página");
+        // Enviar a Claude: captura + viewport + consola al compositor de Sesión.
+        await page.eval("__e2e.click('Enviar a Claude'), true");
+        await until(
+          "borrador con la captura",
+          "(document.querySelector('.ag-compose textarea')?.value ?? '').includes('Captura de la Preview de Pedidos') && document.querySelector('.ag-compose textarea').value.includes('Viewport: 390×844') && document.querySelector('.ag-compose textarea').value.includes('error: fallo de prueba') && [...document.querySelectorAll('.ag-compose-chip')].some((c) => (c.title ?? '').endsWith('.png'))",
+        );
+        if (await inPreview("!!document.getElementById('__rascal_grid')") !== true) throw new Error("la rejilla no volvió tras la captura");
+        const refs = await inv("design_refs", { project: PROJECT });
+        // La captura sale en píxeles del dispositivo: se comprueba la proporción del viewport.
+        log(`    captura de la Preview: ${refs[0]?.width}×${refs[0]?.height}`);
+        if (refs.length !== 1 || refs[0].source !== "preview" || Math.abs(refs[0].width / refs[0].height - 390 / 844) > 0.02 || !existsSync(refs[0].path)) throw new Error("captura de la Preview: " + JSON.stringify(refs));
+        await page.eval("__e2e.type(document.querySelector('.ag-compose textarea'), ''), true");
+        await page.eval("[...document.querySelectorAll('.ag-compose-chip button')].forEach((b) => b.click()), true");
+        // Referencias: abrir la misma página, recortar la cabecera naranja con el ratón.
+        await page.eval("__e2e.click('Design'), true").catch(() => {});
+        await page.eval("document.querySelector('.dv-tab')?.isConnected && [...document.querySelectorAll('.dv-tab')].find((t) => t.textContent.trim() === 'Referencias')?.click(), true");
+        await page.eval(`(() => { const i = document.querySelector(".dz-url[aria-label='Dirección']"); __e2e.type(i, ${JSON.stringify(url)}); i.form.requestSubmit(); return true; })()`);
+        await until("referencia abierta", "!__e2e.btn('Recortar')?.disabled");
+        await sleep(500);
+        await page.eval("__e2e.click('Recortar'), true");
+        await until("modo recorte", "__e2e.btn('Recortando…') !== null");
+        await sleep(300);
+        const mouse = (type, x, y) => inv("design_cdp", { kind: "refs", method: "Input.dispatchMouseEvent", params: { type, x, y, button: "left", clickCount: 1 } });
+        await mouse("mousePressed", 10, 10);
+        await mouse("mouseMoved", 200, 100);
+        await mouse("mouseReleased", 200, 100);
+        await until("recorte guardado", "document.querySelectorAll('.dz-ref').length === 2 && document.querySelectorAll('.dz-ref')[0].querySelectorAll('.dz-swatch').length >= 1");
+        const cut = (await inv("design_refs", { project: PROJECT }))[0];
+        log(`    recorte: ${cut.width}×${cut.height}`);
+        if (cut.source !== "refs" || cut.width < 190 || Math.abs(cut.width / cut.height - 190 / 90) > 0.05) throw new Error("recorte: " + JSON.stringify({ w: cut.width, h: cut.height, s: cut.source }));
+        if (cut.palette[0] !== "#f05a28") throw new Error("paleta del recorte: " + JSON.stringify(cut.palette));
+        if (KEEP) {
+          // Las vistas nativas no salen en la captura del documento principal: la ventana entera
+          // se captura con PrintWindow.
+          await sleep(300);
+          try {
+            execFileSync("powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", join(HERE, "winshot.ps1"), join(tmp, "design.png")], { stdio: "pipe" });
+          } catch (e) {
+            log(`    sin captura de la ventana: ${String(e.stderr ?? e).trim().split("\n")[0]}`);
+          }
+        }
+        // A Claude desde la tarjeta: nota, paleta y la captura adjunta.
+        await page.eval("(() => { const n = document.querySelector('.dz-ref .dz-note'); __e2e.type(n, 'Cabecera de color pleno'); n.dispatchEvent(new FocusEvent('blur')); return true; })()");
+        await page.eval("__e2e.click('A Claude', document.querySelector('.dz-ref')), true");
+        await until("borrador con la referencia", "(document.querySelector('.ag-compose textarea')?.value ?? '').includes('Usa esta referencia de diseño: Pedidos') && document.querySelector('.ag-compose textarea').value.includes('Paleta dominante: #f05a28') && document.querySelector('.ag-compose textarea').value.includes('Nota: Cabecera de color pleno')");
+        await page.eval("__e2e.type(document.querySelector('.ag-compose textarea'), ''), true");
+        await page.eval("[...document.querySelectorAll('.ag-compose-chip button')].forEach((b) => b.click()), true");
+        await page.eval("__e2e.click('Build'), true");
+        await until("de vuelta en Build", "!document.querySelector('.dz')");
+      } finally {
+        server.close();
+      }
     });
 
     await step("ajustes: shell y servicios del proyecto desde la interfaz", async () => {

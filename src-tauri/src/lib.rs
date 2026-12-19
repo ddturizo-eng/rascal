@@ -10,6 +10,7 @@ use tauri::{AppHandle, Manager, RunEvent, State};
 
 mod agent;
 mod checks;
+mod design;
 mod notify;
 mod services;
 mod task_tools;
@@ -58,7 +59,7 @@ struct Scrollback(Mutex<HashMap<String, String>>);
 
 /// Carpeta de datos: `projects.json`, el registro de intentos, scrollback. `RASCAL_DATA_DIR`
 /// la cambia, para que las pruebas de extremo a extremo no toquen los datos del usuario.
-fn data_dir(app: &AppHandle) -> Result<PathBuf, String> {
+pub(crate) fn data_dir(app: &AppHandle) -> Result<PathBuf, String> {
     if let Some(dir) = std::env::var_os("RASCAL_DATA_DIR").filter(|d| !d.is_empty()) {
         return Ok(PathBuf::from(dir));
     }
@@ -503,6 +504,16 @@ pub fn run() {
             tasks::task_mark,
             tasks::attempt_set_task,
             tasks::tasks_export,
+            design::design_open,
+            design::design_bounds,
+            design::design_nav,
+            design::design_url,
+            design::design_cdp,
+            design::design_capture,
+            design::design_refs,
+            design::design_ref_image,
+            design::design_ref_update,
+            design::design_ref_delete,
             window_vibrancy
         ])
         .build(tauri::generate_context!())
