@@ -319,7 +319,18 @@ pub struct ClaudeOptions {
     /// Esfuerzo (`low`, `medium`, `high`, `xhigh`, `max`). `None`: el de la configuración.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
+    /// Todas las herramientas integradas de Claude Code. Por defecto, solo las que se usan en un
+    /// intento ([`LEAN_TOOLS`]): cada definición viaja en cada llamada al modelo.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub all_tools: bool,
 }
+
+/// Herramientas integradas por defecto: shell, archivos, búsqueda, lista de tareas, web y salir
+/// del modo Plan. Medido con la CLI 2.1.353 (`claude -p` en una carpeta vacía, perfil aislado):
+/// el juego completo son 34,5k tokens de prompt por llamada y este unos 14,2k. Lo que queda fuera
+/// (subagentes, notebooks, tareas en segundo plano, cron…) no se usa en un intento. Las
+/// herramientas MCP de Rascal no dependen de esto.
+pub const LEAN_TOOLS: &[&str] = &["Bash", "Read", "Edit", "Write", "Glob", "Grep", "TodoWrite", "WebFetch", "WebSearch", "ExitPlanMode"];
 
 /// Niveles de esfuerzo que acepta `claude --effort`.
 pub const CLAUDE_EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
@@ -348,6 +359,23 @@ impl ClaudeOptions {
         };
         args.push("--allow-dangerously-skip-permissions".into());
         args
+    }
+
+    /// `--tools` con el juego reducido, salvo que se pidan todas. `Skill` (3,7k tokens) solo si
+    /// hay skills o comandos que usar: los del proyecto, o los del usuario con su perfil.
+    pub fn tools_args(&self, cwd: &Path) -> Vec<String> {
+        if self.all_tools {
+            return Vec::new();
+        }
+        let mut tools: Vec<&str> = LEAN_TOOLS.to_vec();
+        if cfg!(windows) {
+            tools.insert(1, "PowerShell");
+        }
+        let project_skills = [".claude/skills", ".claude/commands"].iter().any(|d| cwd.join(d).is_dir());
+        if project_skills || self.profile == ClaudeProfile::User {
+            tools.push("Skill");
+        }
+        vec!["--tools".into(), tools.join(",")]
     }
 
     /// Descripción breve para el aviso al abrir la sesión.
@@ -847,6 +875,7 @@ impl ClaudeAgent {
             s.model = std::env::var("RASCAL_CLAUDE_MODEL").ok().or_else(|| spec.claude.model.clone()).filter(|m| !m.trim().is_empty());
             s.permission_mode = spec.claude.permission_mode_arg().into();
             s.extra_args = spec.claude.profile_args();
+            s.extra_args.extend(spec.claude.tools_args(&spec.cwd));
             if let Some(effort) = &spec.claude.effort {
                 s.extra_args.extend(["--effort".into(), effort.clone()]);
             }
@@ -1588,6 +1617,16 @@ mod tests {
         assert!(line.contains("--permission-mode default"), "{line}");
         assert!(line.contains("--setting-sources project,local"), "{line}");
 
+        // Juego reducido por defecto; Skill solo con skills del proyecto; todas si se piden.
+        let dir = std::env::temp_dir().join(format!("rascal-tools-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let lean = ClaudeOptions::default().tools_args(&dir);
+        assert_eq!(lean[0], "--tools");
+        assert!(lean[1].contains("Bash,") && lean[1].contains("ExitPlanMode") && !lean[1].contains("Skill") && !lean[1].contains("Agent"));
+        std::fs::create_dir_all(dir.join(".claude/skills")).unwrap();
+        assert!(ClaudeOptions::default().tools_args(&dir)[1].ends_with(",Skill"));
+        assert!(ClaudeOptions { all_tools: true, ..Default::default() }.tools_args(&dir).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
         let user: ClaudeOptions = serde_json::from_value(json!({ "profile": "user", "permissionMode": "acceptEdits" })).unwrap();
         let line = args(user.clone());
         assert!(line.contains("--permission-mode acceptEdits"), "{line}");

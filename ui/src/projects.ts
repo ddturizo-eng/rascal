@@ -29,6 +29,8 @@ export interface ClaudeOptions {
   model?: string | null;
   /** Esfuerzo (`low`, `medium`, `high`, `xhigh`, `max`). Sin él: el de la configuración. */
   effort?: string | null;
+  /** Todas las herramientas integradas; sin él, el juego reducido (menos tokens por llamada). */
+  allTools?: boolean;
 }
 
 export const CLAUDE_DEFAULTS: ClaudeOptions = { profile: "isolated", permissionMode: "default" };
