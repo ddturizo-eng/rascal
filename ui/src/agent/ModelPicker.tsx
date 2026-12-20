@@ -6,7 +6,7 @@ import { useAgents, type AgentKind, type SessionView } from "./store";
 import { useCatalog } from "./catalog";
 import { effortAllowed } from "./models";
 import { matches, openCodeEntries } from "./opencode";
-import { recommend } from "./recommend";
+import { knownName, recommend } from "./recommend";
 import { useModelSelection } from "./SessionPickers";
 import { useOpenCodeCatalog } from "./OpenCodePickers";
 import { PickerMenu, type PickerItem } from "./PickerMenu";
@@ -187,7 +187,7 @@ export function ModelPicker({
     agent === "opencode"
       ? ocModel === "default"
         ? "Modelo de OpenCode"
-        : ocModel.split("/").slice(1).join("/") || ocModel
+        : (knownName(ocModel) ?? (ocModel.split("/").slice(1).join("/") || ocModel))
       : claude.current?.label || claude.model;
 
   const claudeLine =

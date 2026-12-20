@@ -107,7 +107,7 @@ window.__e2e = {
   },
   // Menús propios (PickerMenu): abre el de label y elige la opción value.
   async openMenu(label) {
-    const btn = document.querySelector('button[aria-label="' + label + '"]');
+    const btn = document.querySelector('button[data-picker="' + label + '"]');
     // Mientras se aplica el cambio anterior, los selectores están bloqueados.
     for (let i = 0; i < 200 && btn.disabled; i++) await new Promise((r) => setTimeout(r, 25));
     if (btn.getAttribute("aria-expanded") !== "true") btn.click();
@@ -131,7 +131,7 @@ window.__e2e = {
     btn.click();
     return items;
   },
-  value: (label) => document.querySelector('button[aria-label="' + label + '"]')?.dataset.value,
+  value: (label) => document.querySelector('button[data-picker="' + label + '"]')?.dataset.value,
   pick(el, value) {
     Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set.call(el, value);
     el.dispatchEvent(new Event("change", { bubbles: true }));
@@ -390,7 +390,7 @@ async function main() {
 
     await step("modo, modelo y esfuerzo en caliente desde el compositor", async () => {
       const view = "(async () => (await window.__TAURI_INTERNALS__.invoke('agent_list')).find((s) => s.project === 'e2e'))()";
-      const has = (label) => `!!document.querySelector('button[aria-label="${label}"]')`;
+      const has = (label) => `!!document.querySelector('button[data-picker="${label}"]')`;
       await until("selectores visibles", `${has("Modo de permisos")} && ${has("Modelo")} && ${has("Esfuerzo")} && __e2e.value('Modo de permisos') === 'default'`);
       // La lista de modelos sale de `initialize` de la sesión abierta: nombre, id exacto y versiones aparte.
       const models = await page.eval("__e2e.options('Modelo')");
@@ -418,7 +418,7 @@ async function main() {
       await page.eval("__e2e.choose('Modo de permisos', 'bypassPermissions')");
       await page.eval("__e2e.click('Activar', document.querySelector('.ag-confirm')), true");
       await until("acceso completo en la sesión", `(async () => (await ${view}).mode === 'bypassPermissions')()`);
-      await until("marcado en rojo", "!!document.querySelector('.pk-btn.danger[aria-label=\"Modo de permisos\"]')");
+      await until("marcado en rojo", "!!document.querySelector('.pk-btn.danger[data-picker=\"Modo de permisos\"]')");
       // Guardado en el proyecto para las próximas sesiones.
       const saved = await page.eval("(async () => (await window.__TAURI_INTERNALS__.invoke('projects_list')).find((p) => p.id === 'e2e').claude)()");
       if (saved?.permissionMode !== "bypassPermissions" || saved?.model !== "sonnet" || saved?.effort !== "high") throw new Error("no se guardó en el proyecto: " + JSON.stringify(saved));
@@ -924,7 +924,7 @@ async function main() {
       // Desde el intento de Claude (sin sesión), un modelo de OpenCode prepara un intento nuevo con él.
       await until("OpenCode como intento nuevo", "(async () => { const { menu } = await __e2e.openMenu('Modelo'); return menu.innerText.includes('INTENTO NUEVO') && !menu.querySelector('[data-value=\"opencode:deepseek/deepseek-v4-pro\"]').getAttribute('aria-disabled'); })()");
       await page.eval("__e2e.choose('Modelo', 'opencode:deepseek/deepseek-v4-pro')");
-      await until("modo intento nuevo", "document.querySelector('.ag-compose-bar')?.innerText.includes('Rama nueva desde') && document.querySelector('button[aria-label=\"Modelo\"]')?.dataset.value === 'opencode:deepseek/deepseek-v4-pro'");
+      await until("modo intento nuevo", "document.querySelector('.ag-compose-bar')?.innerText.includes('Rama nueva desde') && document.querySelector('button[data-picker=\"Modelo\"]')?.dataset.value === 'opencode:deepseek/deepseek-v4-pro'");
       // El agente sale del modelo elegido (no hay selector aparte): se lee en la cabecera.
       const agentSel = "({ OpenCode: 'opencode', Claude: 'claude' })[document.querySelector('.ag-provider')?.textContent.trim()]";
       // Recomendación según la petición: un cambio mecánico propone el DeepSeek gratuito; un clic lo aplica y cambia el agente.
@@ -933,7 +933,7 @@ async function main() {
       if (KEEP) {
         await page.eval("__e2e.openMenu('Modelo').then(() => true)");
         await page.shot(join(tmp, "modelos-recomendados.png"));
-        await page.eval("document.querySelector('button[aria-label=\"Modelo\"]').click(), true");
+        await page.eval("document.querySelector('button[data-picker=\"Modelo\"]').click(), true");
         // Anchos estrechos: la barra del compositor con chip, modo, modelo y esfuerzo.
         for (const w of [1280, 1024, 800]) {
           await page.call("Emulation.setDeviceMetricsOverride", { width: w, height: 800, deviceScaleFactor: 1, mobile: false });
@@ -944,7 +944,7 @@ async function main() {
         await sleep(300);
       }
       await page.eval("document.querySelector('.ag-suggest').click(), true");
-      await until("agente y modelo recomendados", `${agentSel} === 'opencode' && document.querySelector('button[aria-label="Modelo"]')?.dataset.value === 'opencode:opencode/deepseek-v4.1-flash-free' && !document.querySelector('.ag-suggest')`);
+      await until("agente y modelo recomendados", `${agentSel} === 'opencode' && document.querySelector('button[data-picker="Modelo"]')?.dataset.value === 'opencode:opencode/deepseek-v4.1-flash-free' && !document.querySelector('.ag-suggest')`);
       await until("MCP de OpenCode", "document.querySelector('.ag-mcp')?.textContent.includes('OpenCode')");
       // Selector común: Claude Code y OpenCode por proveedor, los recomendados arriba, sin embeddings.
       await until("selector común", "(async () => { const { menu } = await __e2e.openMenu('Modelo'); const t = menu.innerText; return t.includes('6 modelos de OpenCode') && t.includes('CLAUDE CODE') && t.includes('OPENCODE · DEEPSEEK') && t.includes('RECOMENDADO PARA') && !t.includes('embedding') && t.includes('gratis'); })()");
@@ -957,7 +957,7 @@ async function main() {
       await until("filtrado", "[...document.querySelectorAll('[role=\"menu\"][aria-label=\"Modelo\"] [role=\"menuitemradio\"]')].map((i) => i.dataset.value).join() === 'opencode:openrouter/qwen/qwen3-coder'");
       if (KEEP) await page.shot(join(tmp, "opencode-modelos.png"));
       await page.eval("document.querySelector('[role=\"menu\"][aria-label=\"Modelo\"] .pk-search').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })), true");
-      await until("modelo guardado", "document.querySelector('button[aria-label=\"Modelo\"]')?.dataset.value === 'opencode:openrouter/qwen/qwen3-coder'");
+      await until("modelo guardado", "document.querySelector('button[data-picker=\"Modelo\"]')?.dataset.value === 'opencode:openrouter/qwen/qwen3-coder'");
       const saved = await page.eval("(async () => (await window.__TAURI_INTERNALS__.invoke('projects_list')).find((p) => p.id === 'e2e').opencode)()");
       if (saved?.model !== "openrouter/qwen/qwen3-coder") throw new Error("modelo de OpenCode no guardado: " + JSON.stringify(saved));
       await page.eval("__e2e.type(document.querySelector('.ag-compose textarea'), 'Crea opencode.txt'), true");
@@ -986,6 +986,9 @@ async function main() {
       if (savedMode !== "default") throw new Error("modo de OpenCode no guardado: " + savedMode);
       // Copiar: en la petición y en la respuesta terminada.
       const copies = await page.eval("[...document.querySelectorAll('.ag-msg-row .ag-msg-copy')].map((b) => b.getAttribute('aria-label'))");
+      // La fila de la respuesta no hereda nada del panel (.agent): mide lo que su texto.
+      const rowH = await page.eval("Math.round(document.querySelector('.ag-msg-row.is-agent').getBoundingClientRect().height)");
+      if (rowH > 120) throw new Error(`la fila de la respuesta mide ${rowH}px: hereda estilos que no son suyos`);
       if (!copies.includes("Copiar la petición") || !copies.includes("Copiar la respuesta (Markdown)")) throw new Error("botones de copiar: " + JSON.stringify(copies));
       // ↑ en la caja: la petición anterior; ↓ vuelve a lo que se estaba escribiendo.
       const arrows = await page.eval(`(async () => {

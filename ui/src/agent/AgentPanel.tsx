@@ -91,14 +91,14 @@ function ItemRowView({ item, root }: { item: Item; root?: string }) {
   // Mensajes: copiar al pasar el ratón (o con el foco), sin texto que ensucie la conversación.
   if (item.kind === "user")
     return (
-      <div className="ag-msg-row user">
+      <div className="ag-msg-row is-user">
         <CopyButton text={item.text.trim()} label="Copiar la petición" className="tb-btn icon ag-msg-copy" />
         <div className="ag-msg from-user">{item.text.trim()}</div>
       </div>
     );
   if (item.kind === "agent")
     return (
-      <div className="ag-msg-row agent">
+      <div className="ag-msg-row is-agent">
         <AgentText item={item} render={(text) => <AgentMarkdown text={text} />} />
         {item.status !== "inProgress" && item.text.trim() && <CopyButton text={item.text.trim()} label="Copiar la respuesta (Markdown)" className="tb-btn icon ag-msg-copy" />}
       </div>
@@ -954,7 +954,7 @@ export function AgentPanel() {
             )}
           </>
         ) : (
-          <button className="tb-btn icon" title="Cerrar la sesión" disabled={!open} onClick={() => project && void stop(project)}>
+          <button className="tb-btn icon" title="Cerrar la sesión" aria-label="Cerrar la sesión" disabled={!open} onClick={() => project && void stop(project)}>
             <Power size={13} />
           </button>
         )}

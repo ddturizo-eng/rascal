@@ -84,7 +84,7 @@ export function SessionPickers({ project, view, saved, modelPicker }: { project:
         label="Esfuerzo"
         icon={<Brain size={12} />}
         value={effort}
-        buttonText={effort === "default" ? "Esfuerzo" : EFFORT_INFO[effort]?.label ?? effort}
+        buttonText={effort === "default" ? "Esfuerzo: normal" : EFFORT_INFO[effort]?.label ?? effort}
         title="Esfuerzo de razonamiento: más alto piensa más y tarda más. Vale desde el próximo mensaje (Alt+E)"
         danger={!effortAllowed(current, effort)}
         disabled={locked}

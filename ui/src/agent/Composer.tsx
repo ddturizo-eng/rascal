@@ -301,6 +301,8 @@ export function Composer({
             : state === "idle"
               ? `Escribe a ${label}…`
               : `Escribe para seguir con ${label} en este intento: la sesión se abre al enviar`;
+  // El historial con ↑ no se descubre solo: la pista va en la caja mientras está vacía.
+  const hint = history.length && !draft && state !== "starting" && !checking ? `${placeholder}  ·  ↑ peticiones anteriores` : placeholder;
   const options = base && !branches.includes(base) ? [base, ...branches] : branches;
   const blocked = !!problem;
   // Como en Claude: la caja crece con el texto hasta un tope y a partir de ahí se desplaza dentro.
@@ -396,7 +398,7 @@ export function Composer({
         <textarea
           ref={inputRef}
           value={draft}
-          placeholder={placeholder}
+          placeholder={hint}
           disabled={disabled}
           rows={1}
           aria-label="Petición al agente"
