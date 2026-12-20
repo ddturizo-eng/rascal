@@ -197,3 +197,9 @@ export function recommend(text: string, available: { claude: string[]; opencode:
   }
   return picks.length ? { kind: rule.kind, label: rule.label, picks, sources: rule.sources } : null;
 }
+
+/** Nombre legible de un modelo de OpenCode si es uno de los que la tabla conoce («DeepSeek V4 Pro»). */
+export function knownName(id: string): string | null {
+  for (const r of RULES) for (const c of r.candidates) if (c.agent === "opencode" && c.match.test(id)) return c.name;
+  return null;
+}

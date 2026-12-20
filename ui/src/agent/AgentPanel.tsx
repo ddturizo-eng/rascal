@@ -1,7 +1,7 @@
 import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { AgentMarkdown } from "./Markdown";
 import { invoke } from "@tauri-apps/api/core";
-import { ArrowDown, Check, Code, Copy, MoreHorizontal, FileDiff, FilePen, GitBranch, Play, Plus, Power, ShieldAlert, SlidersHorizontal, Square, TerminalSquare, Wrench } from "lucide-react";
+import { ArrowDown, Code, MoreHorizontal, FileDiff, FilePen, GitBranch, Play, Plus, Power, ShieldAlert, SlidersHorizontal, Square, TerminalSquare, Wrench } from "lucide-react";
 import { CLAUDE_DEFAULTS, setClaudeOptions, useCurrentProject, useProjectList, type ClaudeOptions } from "../projects";
 import { CheckBar } from "./CheckBar";
 import { useDismiss } from "../useDismiss";
@@ -13,6 +13,8 @@ import { AGENT_KEY, Composer, StartView, continuable, hasPasted, preferredAgent,
 import { SessionPickers, useModelSelection } from "./SessionPickers";
 import { OpenCodePickers } from "./OpenCodePickers";
 import { ModelPicker } from "./ModelPicker";
+import { CopyButton } from "../CopyButton";
+import { loadHistory, pushHistory, saveHistory } from "./promptHistory";
 import {
   agentLabel,
   isOpen,
@@ -85,31 +87,22 @@ function relative(path: string, root: string | undefined) {
   return p.toLowerCase().startsWith(r.toLowerCase() + "/") ? p.slice(r.length + 1) : path;
 }
 
-/** Copia al portapapeles y lo confirma un momento en el propio botón. */
-function CopyButton({ text, label }: { text: string; label: string }) {
-  const [done, setDone] = useState(false);
-  useEffect(() => {
-    if (!done) return;
-    const t = setTimeout(() => setDone(false), 1200);
-    return () => clearTimeout(t);
-  }, [done]);
-  return (
-    <button
-      type="button"
-      className="tb-btn icon ag-tool-copy"
-      title={done ? "Copiado" : label}
-      aria-label={done ? "Copiado" : label}
-      onClick={() => void navigator.clipboard.writeText(text).then(() => setDone(true), () => undefined)}
-    >
-      {done ? <Check size={12} /> : <Copy size={12} />}
-    </button>
-  );
-}
-
 function ItemRowView({ item, root }: { item: Item; root?: string }) {
-  if (item.kind === "user") return <div className="ag-msg from-user">{item.text.trim()}</div>;
+  // Mensajes: copiar al pasar el ratón (o con el foco), sin texto que ensucie la conversación.
+  if (item.kind === "user")
+    return (
+      <div className="ag-msg-row is-user">
+        <CopyButton text={item.text.trim()} label="Copiar la petición" className="tb-btn icon ag-msg-copy" />
+        <div className="ag-msg from-user">{item.text.trim()}</div>
+      </div>
+    );
   if (item.kind === "agent")
-    return <AgentText item={item} render={(text) => <AgentMarkdown text={text} />} />;
+    return (
+      <div className="ag-msg-row is-agent">
+        <AgentText item={item} render={(text) => <AgentMarkdown text={text} />} />
+        {item.status !== "inProgress" && item.text.trim() && <CopyButton text={item.text.trim()} label="Copiar la respuesta (Markdown)" className="tb-btn icon ag-msg-copy" />}
+      </div>
+    );
   if (item.kind === "notice") return <div className="ag-notice">{item.text}</div>;
   const running = item.status === "inProgress";
   const failed =
@@ -131,7 +124,7 @@ function ItemRowView({ item, root }: { item: Item; root?: string }) {
       {command && (
         <div className="ag-tool-cmd">
           <pre>{command}</pre>
-          <CopyButton text={command} label="Copiar el comando" />
+          <CopyButton text={command} label="Copiar el comando" className="tb-btn icon ag-tool-copy" />
         </div>
       )}
       {item.text && item.kind !== "fileChange" && <pre className="ag-tool-out">{item.text}</pre>}
@@ -469,7 +462,7 @@ function TurnMeter({ stats, sessionCost }: { stats: TurnStats; sessionCost: numb
   const ctx = stats.contextTokens;
   const win = stats.contextWindow;
   const lines = [
-    ctx != null && `Contexto: ${NUM.format(ctx)} tokens${win ? ` de ${NUM.format(win)}` : ""}`,
+    ctx != null && `Memoria ocupada (contexto): ${NUM.format(ctx)} tokens${win ? ` de ${NUM.format(win)}` : ""}. Cerca del 100 %, mejor una conversación nueva.`,
     stats.outputTokens != null && `Salida del turno: ${NUM.format(stats.outputTokens)} tokens`,
     stats.durationMs != null && `Duración: ${DEC.format(stats.durationMs / 1000)} s`,
     stats.costUsd != null && `Coste del turno: ${USD.format(stats.costUsd)} a precio de lista`,
@@ -480,7 +473,8 @@ function TurnMeter({ stats, sessionCost }: { stats: TurnStats; sessionCost: numb
   const pct = win ? (ctx / win) * 100 : null;
   return (
     <span className={`ag-usage ${pct != null && pct >= 80 ? "warn" : ""}`} title={lines.join("\n")}>
-      ctx {pct != null ? `${pct < 1 ? DEC.format(pct) : Math.round(pct)} %` : `${NUM.format(Math.round(ctx / 1000))} k`}
+      {/* «Memoria»: lo que el agente tiene presente; al llenarse, conviene una conversación nueva. */}
+      Memoria {pct != null ? `${pct < 1 ? DEC.format(pct) : Math.round(pct)} %` : `${NUM.format(Math.round(ctx / 1000))} k`}
     </span>
   );
 }
@@ -524,6 +518,15 @@ export function AgentPanel() {
   const projects = useProjectList();
   const project = useCurrentProject((s) => s.id);
   const [draft, setDraft] = useState("");
+  // Peticiones enviadas en el proyecto, la más reciente primero: ↑/↓ en el compositor.
+  const [history, setHistory] = useState<string[]>([]);
+  useEffect(() => setHistory(project ? loadHistory(project) : []), [project]);
+  const remember = (text: string) => {
+    if (!project) return;
+    const next = pushHistory(history, text);
+    setHistory(next);
+    saveHistory(project, next);
+  };
   const [task, setTask] = useState<string | null>(null);
   const readWidth = useReading((s) => s.width);
   const readSize = useReading((s) => s.size);
@@ -736,6 +739,7 @@ export function AgentPanel() {
       savedOpenCode={savedOpenCode}
       draft={draft}
       taskText={taskText}
+      newAttempt={open ? null : startNew}
     />
   ) : null;
 
@@ -813,6 +817,7 @@ export function AgentPanel() {
     }
     if (!newMode && task) setTask(null);
     const text = withAttachments(draft, attachments, newMode ? null : (attempt?.baseRef ?? null));
+    remember(draft);
     // Con un turno en curso, la petición espera en cola.
     if (running) {
       const p = project;
@@ -950,7 +955,7 @@ export function AgentPanel() {
             )}
           </>
         ) : (
-          <button className="tb-btn icon" title="Cerrar la sesión" disabled={!open} onClick={() => project && void stop(project)}>
+          <button className="tb-btn icon" title="Cerrar la sesión" aria-label="Cerrar la sesión" disabled={!open} onClick={() => project && void stop(project)}>
             <Power size={13} />
           </button>
         )}
@@ -1104,6 +1109,7 @@ export function AgentPanel() {
         queue={queue}
         clearQueue={() => project && setQueues((q) => ({ ...q, [project]: [] }))}
         problem={problem}
+        history={history}
         controls={
           project && usesClaude ? (
             <SessionPickers project={project} view={session} saved={savedClaude} modelPicker={modelPicker} />

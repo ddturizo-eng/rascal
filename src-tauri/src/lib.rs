@@ -497,6 +497,7 @@ pub fn run() {
             agent::opencode_catalog,
             agent::opencode_set_model,
             agent::opencode_set_effort,
+            agent::opencode_set_mode,
             agent::attempt_list,
             agent::attempt_select,
             agent::attempt_review,

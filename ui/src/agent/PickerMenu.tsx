@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Check, ChevronDown } from "lucide-react";
 
 export interface PickerItem {
@@ -36,6 +36,7 @@ export function PickerMenu({
   header,
   footer,
   search,
+  className,
 }: {
   /** Nombre accesible del botón (y del menú). */
   label: string;
@@ -54,11 +55,16 @@ export function PickerMenu({
   footer?: ReactNode;
   /** Caja de búsqueda arriba del menú: recibe el foco al abrir; ↓ baja a la lista e Intro elige la primera. */
   search?: { value: string; onChange: (value: string) => void; placeholder: string };
+  /** Clase extra del contenedor (p. ej. para que no se encoja). */
+  className?: string;
 }) {
   const [open, setOpen] = useState(false);
   const [focus, setFocus] = useState(0);
   // Con búsqueda, el foco empieza en la caja y pasa a la lista con ↓.
   const [inList, setInList] = useState(false);
+  // Lado al que se abre: por defecto hacia la izquierda (anclado a la derecha del botón); si así
+  // se saldría del panel, hacia la derecha. Y nunca más ancho que el panel.
+  const [place, setPlace] = useState<{ left: boolean; max?: number }>({ left: false });
   const ref = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
@@ -70,8 +76,21 @@ export function PickerMenu({
     const cur = items.findIndex((it) => it.value === value);
     setFocus(cur >= 0 && !items[cur].disabled ? cur : (enabled[0] ?? 0));
     setInList(false);
+    setPlace({ left: false });
     setOpen(true);
   };
+
+  useLayoutEffect(() => {
+    const menu = listRef.current;
+    if (!open || !menu) return;
+    const box = (ref.current?.closest(".dv-content-container") ?? document.body).getBoundingClientRect();
+    const btn = ref.current!.getBoundingClientRect();
+    const width = menu.getBoundingClientRect().width;
+    const max = Math.max(200, box.width - 16);
+    // Anclado a la derecha del botón ocupa [btn.right - width, btn.right].
+    const left = btn.right - Math.min(width, max) < box.left + 8;
+    if (left !== place.left || max !== place.max) setPlace({ left, max });
+  }, [open, items.length]);
 
   useEffect(() => {
     if (!open) return;
@@ -122,11 +141,13 @@ export function PickerMenu({
 
   let lastGroup: string | undefined;
   return (
-    <div className="pk" ref={ref}>
+    <div className={className ? `pk ${className}` : "pk"} ref={ref}>
       <button
         type="button"
         className={`pk-btn${danger ? " danger" : ""}`}
-        aria-label={label}
+        // El nombre accesible incluye lo que se ve (WCAG 2.5.3): «Modelo: OpenCode · qwen3-coder».
+        aria-label={`${label}: ${buttonText}`}
+        data-picker={label}
         aria-haspopup="menu"
         aria-expanded={open}
         aria-controls={open ? id : undefined}
@@ -141,7 +162,15 @@ export function PickerMenu({
         <ChevronDown size={11} className="pk-caret" />
       </button>
       {open && (
-        <div className={`pk-menu${search ? " wide" : ""}`} role="menu" id={id} aria-label={label} ref={listRef} onKeyDown={onKeyDown}>
+        <div
+          className={`pk-menu${search ? " wide" : ""}${place.left ? " left" : ""}`}
+          style={place.max ? { maxWidth: `min(420px, ${place.max}px)`, minWidth: `min(${search ? 340 : 240}px, ${place.max}px)` } : undefined}
+          role="menu"
+          id={id}
+          aria-label={label}
+          ref={listRef}
+          onKeyDown={onKeyDown}
+        >
           {search && (
             <input
               ref={searchRef}

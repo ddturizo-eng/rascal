@@ -3,6 +3,7 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { AlertTriangle, ClipboardPaste, CornerDownLeft, FileText, FolderGit2, GitBranchPlus, GitCompare, ListChecks, ListOrdered, Plug, Plus, SendHorizontal, Sparkles, X } from "lucide-react";
 import { AGENT_LABEL, type AgentKind, type Attempt, type SessionView } from "./store";
 import { isLongPaste, lineCount, normalizePaste, pastedBlock, previewLines } from "./paste";
+import { NAV_START, arrowNavigates, stepHistory, type HistoryNav } from "./promptHistory";
 import { useDismiss } from "../useDismiss";
 import type { CleanContext } from "./AgentPanel";
 
@@ -243,6 +244,7 @@ export function Composer({
   queue,
   clearQueue,
   problem,
+  history,
 }: {
   view: SessionView | undefined;
   label: string;
@@ -276,6 +278,8 @@ export function Composer({
   clearQueue: () => void;
   /** Motivo por el que no se puede enviar con la selección actual (modelo, esfuerzo). */
   problem: string | null;
+  /** Peticiones enviadas en este proyecto, la más reciente primero (↑/↓ las recorren). */
+  history: string[];
 }) {
   const state = view?.state.state;
   const attempt = view?.attempt ?? null;
@@ -297,6 +301,8 @@ export function Composer({
             : state === "idle"
               ? `Escribe a ${label}…`
               : `Escribe para seguir con ${label} en este intento: la sesión se abre al enviar`;
+  // El historial con ↑ no se descubre solo: la pista va en la caja mientras está vacía.
+  const hint = history.length && !draft && state !== "starting" && !checking ? `${placeholder}  ·  ↑ peticiones anteriores` : placeholder;
   const options = base && !branches.includes(base) ? [base, ...branches] : branches;
   const blocked = !!problem;
   // Como en Claude: la caja crece con el texto hasta un tope y a partir de ahí se desplaza dentro.
@@ -322,6 +328,9 @@ export function Composer({
     setDraft(draft.trim() ? `${draft.trimEnd()}\n\n${a.text}` : a.text);
     inputRef.current?.focus();
   };
+  // Posición en el historial (↑/↓); vuelve al borrador al enviar o al cambiar de historial.
+  const [nav, setNav] = useState<HistoryNav>(NAV_START);
+  useEffect(() => setNav(NAV_START), [history]);
   const sendable = !!draft.trim() || hasPasted(attachments);
   return (
     <div className="ag-compose">
@@ -389,13 +398,16 @@ export function Composer({
         <textarea
           ref={inputRef}
           value={draft}
-          placeholder={placeholder}
+          placeholder={hint}
           disabled={disabled}
           rows={1}
           aria-label="Petición al agente"
           aria-keyshortcuts="Enter Shift+Enter"
-          title="Enter envía · Mayús+Enter salto de línea · Alt+P permisos · Alt+M modelo · Alt+E esfuerzo"
-          onChange={(e) => setDraft(e.target.value)}
+          title="Enter envía · Mayús+Enter salto de línea · ↑/↓ peticiones anteriores · Alt+P permisos · Alt+M modelo · Alt+E esfuerzo"
+          onChange={(e) => {
+            setNav(NAV_START);
+            setDraft(e.target.value);
+          }}
           onPaste={(e) => {
             const raw = e.clipboardData.getData("text/plain");
             if (!raw || !isLongPaste(raw)) return;
@@ -403,6 +415,25 @@ export function Composer({
             setAttachments([...attachments, { kind: "text", id: `p${++pasteSeq}`, text: normalizePaste(raw) }]);
           }}
           onKeyDown={(e) => {
+            // ↑/↓ desde la primera o la última línea: peticiones anteriores, como en una terminal.
+            if ((e.key === "ArrowUp" || e.key === "ArrowDown") && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.nativeEvent.isComposing) {
+              const dir = e.key === "ArrowUp" ? "up" : "down";
+              const el = e.currentTarget;
+              if (arrowNavigates(el.value, el.selectionStart, el.selectionEnd, dir)) {
+                const r = stepHistory(history, nav, draft, dir);
+                if (r) {
+                  e.preventDefault();
+                  setNav(r.nav);
+                  setDraft(r.text);
+                  // ↑ deja el cursor al principio (para seguir subiendo); ↓, al final.
+                  requestAnimationFrame(() => {
+                    const pos = dir === "up" ? 0 : r.text.length;
+                    el.setSelectionRange(pos, pos);
+                  });
+                  return;
+                }
+              }
+            }
             if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
               e.preventDefault();
               if (!blocked) onSend();
@@ -438,13 +469,17 @@ export function Composer({
                 </option>
               ))}
             </select>
-            <select className="ag-compose-pick" value={agent} aria-label="Agente" title="El agente queda fijo para el intento" onChange={(e) => setAgent(e.target.value as AgentKind)}>
-              {(Object.keys(AGENT_LABEL) as AgentKind[]).map((k) => (
-                <option key={k} value={k}>
-                  {AGENT_LABEL[k]}
-                </option>
-              ))}
-            </select>
+            {/* Claude y OpenCode se eligen con el modelo (un solo control); este selector solo
+                aparece para salir de un agente que el selector de modelo no cubre (Codex, en pausa). */}
+            {agent !== "claude" && agent !== "opencode" && (
+              <select className="ag-compose-pick" value={agent} aria-label="Agente" title="El agente queda fijo para el intento" onChange={(e) => setAgent(e.target.value as AgentKind)}>
+                {(Object.keys(AGENT_LABEL) as AgentKind[]).map((k) => (
+                  <option key={k} value={k}>
+                    {AGENT_LABEL[k]}
+                  </option>
+                ))}
+              </select>
+            )}
             {task && (
               <span className="ag-compose-chip" title="El intento queda asociado a esta tarea">
                 Tarea <code>{task}</code>
@@ -501,7 +536,7 @@ export function Composer({
                       : "Se envía en la conversación actual, con todo su contexto. Pulsa para empezar una nueva."
                   }
                 >
-                  <Sparkles size={11} /> {cleanContext.on ? "Contexto nuevo" : `Mismo contexto · ${Math.round(cleanContext.tokens / 1000)}k`}
+                  <Sparkles size={11} /> {cleanContext.on ? "Conversación nueva" : `Sigue la conversación · ${Math.round(cleanContext.tokens / 1000)}k`}
                 </button>
               )}
             </>
@@ -509,15 +544,15 @@ export function Composer({
         )}
         {(newMode ? agent : attempt?.agent) === "claude" ? (
           <span className="ag-mcp" title="Claude tiene las herramientas de tareas de Rascal (ver, crear, editar, cambiar estado, preparar intentos). Ningún otro servidor MCP: ni los tuyos ni los de plugins (--strict-mcp-config)">
-            <Plug size={11} /> MCP: Rascal
+            <Plug size={11} /> Herramientas: tareas de Rascal
           </span>
         ) : (newMode ? agent : attempt?.agent) === "opencode" ? (
           <span className="ag-mcp" title="OpenCode no tiene las herramientas de tareas de Rascal; carga los servidores MCP de su propia configuración (opencode.json)">
-            <Plug size={11} /> MCP: los de OpenCode
+            <Plug size={11} /> Herramientas: las de OpenCode
           </span>
         ) : (
           <span className="ag-mcp" title="Sin servidores MCP en los intentos">
-            <Plug size={11} /> Sin MCP
+            <Plug size={11} /> Sin herramientas extra
           </span>
         )}
         <span className="spacer" />

@@ -5,8 +5,8 @@ import { reloadProjects, type ClaudeOptions, type OpenCodeOptions } from "../pro
 import { useAgents, type AgentKind, type SessionView } from "./store";
 import { useCatalog } from "./catalog";
 import { effortAllowed } from "./models";
-import { matches, openCodeEntries } from "./opencode";
-import { recommend } from "./recommend";
+import { isFree, matches, openCodeEntries } from "./opencode";
+import { knownName, recommend } from "./recommend";
 import { useModelSelection } from "./SessionPickers";
 import { useOpenCodeCatalog } from "./OpenCodePickers";
 import { PickerMenu, type PickerItem } from "./PickerMenu";
@@ -45,6 +45,7 @@ export function ModelPicker({
   savedOpenCode,
   draft,
   taskText,
+  newAttempt,
 }: {
   project: string;
   view: SessionView | undefined;
@@ -58,6 +59,8 @@ export function ModelPicker({
   draft: string;
   /** Título y criterio de la tarea del intento: se usan si el borrador no encaja en ningún tipo. */
   taskText: string;
+  /** Pasa a «intento nuevo»: elegir un modelo del otro agente en un intento abierto. `null` con la sesión viva. */
+  newAttempt: (() => void) | null;
 }) {
   const claudeView = view?.attempt?.agent === "claude" ? view : undefined;
   const openView = view?.attempt?.agent === "opencode" ? view : undefined;
@@ -75,7 +78,15 @@ export function ModelPicker({
 
   const ocLive = (openView?.state.state === "idle" || openView?.state.state === "running") && !!openView;
   const ocModel = (ocLive ? openView?.model : savedOpenCode.model) ?? "default";
-  const agents: ModelAgent[] = fixed ? (agent === "claude" || agent === "opencode" ? [agent] : []) : ["claude", "opencode"];
+  // Con un intento abierto su agente no cambia: el otro sale igual, pero como intento nuevo.
+  const own: ModelAgent | null = agent === "claude" || agent === "opencode" ? agent : null;
+  const agents: ModelAgent[] = ["claude", "opencode"];
+  const other = (a: ModelAgent) => fixed && a !== own;
+  const otherGroup = (a: ModelAgent, g: string) => (other(a) ? `${g} · intento nuevo` : g);
+  const otherItem = (a: ModelAgent) =>
+    other(a)
+      ? { disabled: !newAttempt, reason: "Cierra la sesión para empezar un intento nuevo con este modelo" }
+      : {};
   const value = agent === "opencode" ? key("opencode", ocModel) : key("claude", claude.model);
 
   const rec = useMemo(() => {
@@ -92,8 +103,9 @@ export function ModelPicker({
         value: REC + key(p.agent, p.value),
         label: p.name,
         meta: p.agent === "claude" ? "Claude Code" : p.value,
-        detail: p.why,
+        detail: other(p.agent) ? `Intento nuevo. ${p.why}` : p.why,
         group: `Recomendado para «${rec.label}»`,
+        ...otherItem(p.agent),
       });
     }
   }
@@ -105,33 +117,35 @@ export function ModelPicker({
         label: m.label || m.value,
         detail: m.description || undefined,
         meta: m.resolved && m.resolved !== m.value ? m.resolved : m.kind === "pinned" ? m.value : undefined,
-        group: "Claude Code",
+        group: otherGroup("claude", "Claude Code"),
         badges: [
           ...(m.unavailable ? [{ text: "no disponible", tone: "warn" as const }] : []),
           ...(m.effortLevels && !m.effortLevels.length ? [{ text: "sin esfuerzo", tone: "muted" as const }] : []),
         ],
         disabled: m.unavailable && m.value !== claude.model,
         reason: "Tu cuenta no ofrece este modelo",
+        ...otherItem("claude"),
       });
     }
   }
   if (agents.includes("opencode")) {
-    if (!query) items.push({ value: key("opencode", "default"), label: "El de tu configuración", detail: "El modelo por defecto de OpenCode (opencode.json)", group: "OpenCode" });
+    if (!query) items.push({ value: key("opencode", "default"), label: "El de tu configuración", detail: "El modelo por defecto de OpenCode (opencode.json)", group: otherGroup("opencode", "OpenCode"), ...otherItem("opencode") });
     if (oc.status === "error" && !oc.models.length && !query) {
-      items.push({ value: key("opencode", "-"), label: "OpenCode no responde", group: "OpenCode", disabled: true, reason: oc.error ?? "Sin catálogo" });
+      items.push({ value: key("opencode", "-"), label: "OpenCode no responde", group: otherGroup("opencode", "OpenCode"), disabled: true, reason: oc.error ?? "Sin catálogo" });
     }
     for (const e of ocEntries) {
       items.push({
         value: key("opencode", e.value),
         label: e.name,
         meta: e.group === "Recientes" ? e.provider : undefined,
-        group: `OpenCode · ${e.group}`,
+        group: otherGroup("opencode", `OpenCode · ${e.group}`),
         badges: e.free ? [{ text: "gratis", tone: "ok" }] : undefined,
         detail: e.free ? "Gratuito: con límites de uso; algunos proveedores pueden entrenar con lo que envías" : undefined,
+        ...otherItem("opencode"),
       });
     }
     if (ocModel !== "default" && !items.some((i) => i.value === key("opencode", ocModel)) && !query) {
-      items.push({ value: key("opencode", ocModel), label: ocModel, group: "OpenCode · Elegido" });
+      items.push({ value: key("opencode", ocModel), label: ocModel, group: otherGroup("opencode", "OpenCode · Elegido"), ...otherItem("opencode") });
     }
   }
 
@@ -140,7 +154,11 @@ export function ModelPicker({
     setQuery("");
     setBusy(true);
     try {
-      if (!fixed && a !== agent) setAgent(a);
+      if (a !== agent) {
+        // En un intento abierto, el otro agente es un intento nuevo con ese modelo.
+        if (fixed) newAttempt?.();
+        setAgent(a);
+      }
       if (a === "claude") {
         const { setModel, setEffort } = useAgents.getState();
         await setModel(project, model === "default" ? null : model);
@@ -161,14 +179,15 @@ export function ModelPicker({
     }
   };
 
-  const top = rec?.picks[0];
-  const suggest = top && value !== key(top.agent, top.value) && !rec.picks.some((p) => key(p.agent, p.value) === value) ? top : null;
+  // El chip no cambia de intento por sorpresa: en uno abierto, solo sugiere modelos de su agente.
+  const top = rec?.picks.find((p) => !other(p.agent));
+  const suggest = top && value !== key(top.agent, top.value) && !rec!.picks.some((p) => key(p.agent, p.value) === value) ? top : null;
 
   const shown =
     agent === "opencode"
       ? ocModel === "default"
         ? "Modelo de OpenCode"
-        : ocModel.split("/").slice(1).join("/") || ocModel
+        : (knownName(ocModel) ?? (ocModel.split("/").slice(1).join("/") || ocModel))
       : claude.current?.label || claude.model;
 
   const claudeLine =
@@ -177,26 +196,13 @@ export function ModelPicker({
 
   return (
     <>
-      {suggest && (
-        <button
-          type="button"
-          className="ag-suggest"
-          title={`${suggest.why}\nFuentes: ${rec!.sources.map((s) => s.label).join("; ")}`}
-          disabled={locked}
-          onClick={() => void apply(key(suggest.agent, suggest.value))}
-        >
-          <Sparkles size={11} />
-          <span>
-            Para «{rec!.label}»: <strong>{suggest.name}</strong>
-          </span>
-        </button>
-      )}
       <PickerMenu
+        className="pk-model"
         label="Modelo"
         icon={<Cpu size={12} />}
         value={value}
-        buttonText={shown}
-        buttonHint={fixed ? undefined : agent === "opencode" ? "OpenCode" : "Claude Code"}
+        // En un intento nuevo el modelo decide también el agente: se ve siempre cuál, aun en estrecho.
+        buttonText={fixed ? shown : `${agent === "opencode" ? "OpenCode" : "Claude"} · ${shown}`}
         title={
           agent === "opencode"
             ? `${ocModel === "default" ? "El modelo de tu configuración de OpenCode" : ocModel}. Vale desde el próximo mensaje (Alt+M)`
@@ -207,7 +213,7 @@ export function ModelPicker({
         hotkey="m"
         items={items}
         onPick={(v) => void apply(v)}
-        search={{ value: query, onChange: setQuery, placeholder: fixed ? "Buscar modelo" : "Buscar modelo (opus, deepseek, qwen coder, free…)" }}
+        search={{ value: query, onChange: setQuery, placeholder: fixed ? "Buscar modelo" : "Buscar modelo (opus, deepseek, qwen coder, gratis…)" }}
         footer={
           <div className="pk-foot">
             <span className={oc.status === "error" && agents.includes("opencode") ? "pk-foot-error" : undefined} title={[claudeCatalog.error, oc.error].filter(Boolean).join("\n") || undefined}>
@@ -230,6 +236,23 @@ export function ModelPicker({
           </div>
         }
       />
+      {suggest && (
+        <button
+          type="button"
+          className="ag-suggest"
+          title={`Recomendado para «${rec!.label}»: ${suggest.why}\nFuentes: ${rec!.sources.map((s) => s.label).join("; ")}${isFree(suggest.value) ? "\nGratuito: algunos proveedores pueden entrenar con lo que envías; no lo uses con código privado." : ""}\nUn clic lo elige.`}
+          aria-label={`Usar el modelo recomendado: ${suggest.name}${isFree(suggest.value) ? " (gratuito: puede usar tus datos)" : ""}`}
+          disabled={locked}
+          onClick={() => void apply(key(suggest.agent, suggest.value))}
+        >
+          <Sparkles size={11} />
+          <span>
+            Sugerido: <strong>{suggest.name}</strong>
+          </span>
+          {/* El riesgo se ve antes del clic, no solo en el detalle del menú. */}
+          {isFree(suggest.value) && <span className="ag-suggest-warn">puede usar tus datos</span>}
+        </button>
+      )}
     </>
   );
 }
