@@ -31,6 +31,14 @@ import {
 // CodeMirror solo se carga al abrir el primer diff.
 /** Contexto a partir del cual una tarea nueva se pide en una conversación nueva (tokens). */
 export const CLEAN_FROM = 60_000;
+/** Tras este tiempo sin llamadas la caché del prompt (1 h) ya caducó: seguir la conversación
+ * vuelve a escribir todo su contexto, a más precio que una lectura. Con margen. */
+export const COLD_AFTER_MS = 55 * 60_000;
+/** Contexto a partir del cual una conversación fría se propone empezar de nuevo (tokens). */
+export const COLD_FROM = 30_000;
+
+/** Chip de contexto limpio: por una tarea nueva en una conversación cargada, o por una fría. */
+export type CleanContext = { on: boolean; tokens: number; idleMin?: number };
 
 const DiffViewer = lazy(() => import("./DiffViewer").then((m) => ({ default: m.DiffViewer })));
 
@@ -742,7 +750,19 @@ export function AgentPanel() {
   }, [project, taskAsk?.at]);
 
   // Contexto limpio para una tarea pedida en una sesión que ya relee mucho contexto.
-  const [cleanContext, setCleanContext] = useState<{ on: boolean; tokens: number } | null>(null);
+  const [taskClean, setCleanContext] = useState<CleanContext | null>(null);
+  // Conversación fría (caché caducada) con mucho contexto: por defecto, contexto limpio.
+  const [coldChoice, setColdChoice] = useState<{ at: number; on: boolean } | null>(null);
+  const lastActivity = session?.lastActivityMs ?? null;
+  const coldCtx = session?.lastTurn?.contextTokens ?? 0;
+  const idleMs = lastActivity ? Date.now() - lastActivity : 0;
+  const cold =
+    !newMode && !running && attempt?.agent === "claude" && (state?.state === "idle" || !!session?.canResume) && coldCtx >= COLD_FROM && idleMs > COLD_AFTER_MS;
+  const cleanContext: CleanContext | null =
+    taskClean ??
+    (cold ? { on: coldChoice?.at === lastActivity ? coldChoice.on : true, tokens: coldCtx, idleMin: Math.round(idleMs / 60_000) } : null);
+  const toggleCleanContext = () =>
+    taskClean ? setCleanContext((c) => c && { ...c, on: !c.on }) : cleanContext && setColdChoice({ at: lastActivity ?? 0, on: !cleanContext.on });
 
   const submit = async () => {
     if (!project || (!draft.trim() && !hasPasted(attachments)) || problem) return;
@@ -1032,7 +1052,7 @@ export function AgentPanel() {
         task={task}
         clearTask={() => setTask(null)}
         cleanContext={cleanContext}
-        toggleCleanContext={() => setCleanContext((c) => c && { ...c, on: !c.on })}
+        toggleCleanContext={toggleCleanContext}
         base={base}
         setBase={setBase}
         branches={branches}
