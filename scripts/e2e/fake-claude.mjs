@@ -9,7 +9,7 @@
 // (`mcp_message`), como la CLI real: lista, crea dos tareas, bloquea una y prepara un intento
 // de la otra.
 import { createInterface } from "node:readline";
-import { writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { crc32, deflateSync } from "node:zlib";
 import { randomUUID } from "node:crypto";
@@ -228,6 +228,17 @@ rl.on("line", (line) => {
       bigContext = true;
       send({ type: "assistant", message: { id: `msgbig${turn}`, content: [{ type: "text", text: "Contexto cargado." }] } });
       result("Contexto cargado.");
+      return;
+    }
+    // `/frio`: como la CLI, deja el transcript; su última llamada fue hace 2 h con 90k de contexto.
+    if (String(m.message?.content).trim() === "/frio") {
+      const dir = join(process.env.RASCAL_CLAUDE_PROJECTS, "e2e");
+      mkdirSync(dir, { recursive: true });
+      const usage = { input_tokens: 2, cache_creation_input_tokens: 1000, cache_read_input_tokens: 89000, output_tokens: 20 };
+      const line = { type: "assistant", timestamp: new Date(Date.now() - 2 * 3600_000).toISOString(), message: { id: `msgfrio${turn}`, usage } };
+      writeFileSync(join(dir, `${session}.jsonl`), JSON.stringify(line) + "\n");
+      send({ type: "assistant", message: { id: `msgfrio${turn}`, content: [{ type: "text", text: "Conversación guardada." }] } });
+      result("Conversación guardada.");
       return;
     }
     if (String(m.message?.content).trim() === "/revision") {

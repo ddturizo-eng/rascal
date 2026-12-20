@@ -75,7 +75,7 @@ fn main() {
     if std::env::var("RASCAL_CLAUDE_MODEL").is_err() {
         std::env::set_var("RASCAL_CLAUDE_MODEL", "haiku");
     }
-    let spec = OpenSpec { cwd: repo.clone(), ledger: None, resume: None, claude: ClaudeOptions::default(), tools: Some(Tools(board.clone())) };
+    let spec = OpenSpec { cwd: repo.clone(), ledger: None, resume: None, claude: ClaudeOptions::default(), opencode: Default::default(), tools: Some(Tools(board.clone())) };
     let opened = adapter::open(AgentKind::Claude, &spec).expect("abrir Claude");
     let s = opened.session;
     s.send("Con las herramientas de Rascal: crea la tarea «Exportar CSV» (criterio: el test de CSV pasa), márcala bloqueada con el motivo «falta la API» y dime cuántas tareas hay en total. Responde en una línea.").unwrap();

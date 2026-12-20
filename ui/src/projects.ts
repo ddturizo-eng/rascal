@@ -11,6 +11,16 @@ export interface Project {
   services: ServiceConfig[];
   /** Opciones de Claude Code. Sin ellas: aislado y `default`. */
   claude?: ClaudeOptions | null;
+  /** Modelo y esfuerzo de OpenCode. Sin ellos: los de su configuración. */
+  opencode?: OpenCodeOptions | null;
+}
+
+/** `model`: `proveedor/modelo` de `opencode models`. */
+export interface OpenCodeOptions {
+  model?: string | null;
+  effort?: string | null;
+  /** Modo de permisos; sin él, «Editar sin preguntar». OpenCode no tiene «Automático». */
+  mode?: ClaudeMode | null;
 }
 
 /** `isolated`: solo la configuración del proyecto; `user`: también plugins, hooks y skills del usuario. */

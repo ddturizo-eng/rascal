@@ -1,7 +1,7 @@
 import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { AgentMarkdown } from "./Markdown";
 import { invoke } from "@tauri-apps/api/core";
-import { ArrowDown, Check, Code, Copy, MoreHorizontal, FileDiff, FilePen, GitBranch, Play, Plus, Power, ShieldAlert, SlidersHorizontal, Square, TerminalSquare, Wrench } from "lucide-react";
+import { ArrowDown, Code, MoreHorizontal, FileDiff, FilePen, GitBranch, Play, Plus, Power, ShieldAlert, SlidersHorizontal, Square, TerminalSquare, Wrench } from "lucide-react";
 import { CLAUDE_DEFAULTS, setClaudeOptions, useCurrentProject, useProjectList, type ClaudeOptions } from "../projects";
 import { CheckBar } from "./CheckBar";
 import { useDismiss } from "../useDismiss";
@@ -11,6 +11,10 @@ import { TaskStrip } from "./TaskStrip";
 import { ReadingMenu, readingStyle, useReading } from "./Reading";
 import { AGENT_KEY, Composer, StartView, continuable, hasPasted, preferredAgent, taskRequest, useBranches, withAttachments, type Attachment } from "./Composer";
 import { SessionPickers, useModelSelection } from "./SessionPickers";
+import { OpenCodePickers } from "./OpenCodePickers";
+import { ModelPicker } from "./ModelPicker";
+import { CopyButton } from "../CopyButton";
+import { loadHistory, pushHistory, saveHistory } from "./promptHistory";
 import {
   agentLabel,
   isOpen,
@@ -31,6 +35,14 @@ import {
 // CodeMirror solo se carga al abrir el primer diff.
 /** Contexto a partir del cual una tarea nueva se pide en una conversación nueva (tokens). */
 export const CLEAN_FROM = 60_000;
+/** Tras este tiempo sin llamadas la caché del prompt (1 h) ya caducó: seguir la conversación
+ * vuelve a escribir todo su contexto, a más precio que una lectura. Con margen. */
+export const COLD_AFTER_MS = 55 * 60_000;
+/** Contexto a partir del cual una conversación fría se propone empezar de nuevo (tokens). */
+export const COLD_FROM = 30_000;
+
+/** Chip de contexto limpio: por una tarea nueva en una conversación cargada, o por una fría. */
+export type CleanContext = { on: boolean; tokens: number; idleMin?: number };
 
 const DiffViewer = lazy(() => import("./DiffViewer").then((m) => ({ default: m.DiffViewer })));
 
@@ -75,31 +87,22 @@ function relative(path: string, root: string | undefined) {
   return p.toLowerCase().startsWith(r.toLowerCase() + "/") ? p.slice(r.length + 1) : path;
 }
 
-/** Copia al portapapeles y lo confirma un momento en el propio botón. */
-function CopyButton({ text, label }: { text: string; label: string }) {
-  const [done, setDone] = useState(false);
-  useEffect(() => {
-    if (!done) return;
-    const t = setTimeout(() => setDone(false), 1200);
-    return () => clearTimeout(t);
-  }, [done]);
-  return (
-    <button
-      type="button"
-      className="tb-btn icon ag-tool-copy"
-      title={done ? "Copiado" : label}
-      aria-label={done ? "Copiado" : label}
-      onClick={() => void navigator.clipboard.writeText(text).then(() => setDone(true), () => undefined)}
-    >
-      {done ? <Check size={12} /> : <Copy size={12} />}
-    </button>
-  );
-}
-
 function ItemRowView({ item, root }: { item: Item; root?: string }) {
-  if (item.kind === "user") return <div className="ag-msg from-user">{item.text.trim()}</div>;
+  // Mensajes: copiar al pasar el ratón (o con el foco), sin texto que ensucie la conversación.
+  if (item.kind === "user")
+    return (
+      <div className="ag-msg-row is-user">
+        <CopyButton text={item.text.trim()} label="Copiar la petición" className="tb-btn icon ag-msg-copy" />
+        <div className="ag-msg from-user">{item.text.trim()}</div>
+      </div>
+    );
   if (item.kind === "agent")
-    return <AgentText item={item} render={(text) => <AgentMarkdown text={text} />} />;
+    return (
+      <div className="ag-msg-row is-agent">
+        <AgentText item={item} render={(text) => <AgentMarkdown text={text} />} />
+        {item.status !== "inProgress" && item.text.trim() && <CopyButton text={item.text.trim()} label="Copiar la respuesta (Markdown)" className="tb-btn icon ag-msg-copy" />}
+      </div>
+    );
   if (item.kind === "notice") return <div className="ag-notice">{item.text}</div>;
   const running = item.status === "inProgress";
   const failed =
@@ -121,7 +124,7 @@ function ItemRowView({ item, root }: { item: Item; root?: string }) {
       {command && (
         <div className="ag-tool-cmd">
           <pre>{command}</pre>
-          <CopyButton text={command} label="Copiar el comando" />
+          <CopyButton text={command} label="Copiar el comando" className="tb-btn icon ag-tool-copy" />
         </div>
       )}
       {item.text && item.kind !== "fileChange" && <pre className="ag-tool-out">{item.text}</pre>}
@@ -250,9 +253,9 @@ function ApprovalCard({ approval, agent, onDecide }: { approval: Approval; agent
       {approval.command && <pre>{approval.command}</pre>}
       {approval.cwd && <div className="ag-approval-cwd">en {approval.cwd}</div>}
       {approval.outsideSandbox &&
-        (agent === "claude" ? (
+        (agent === "claude" || agent === "opencode" ? (
           <div className="ag-approval-warn">
-            Claude Code no tiene sandbox en Windows: el comando correrá con tus permisos, con acceso a tu equipo y a la
+            {agent === "claude" ? "Claude Code" : agentLabel(agent)} no tiene sandbox en Windows: el comando correrá con tus permisos, con acceso a tu equipo y a la
             red. Rascal lo contiene en un Job Object para poder detenerlo al cancelar.
           </div>
         ) : (
@@ -459,7 +462,7 @@ function TurnMeter({ stats, sessionCost }: { stats: TurnStats; sessionCost: numb
   const ctx = stats.contextTokens;
   const win = stats.contextWindow;
   const lines = [
-    ctx != null && `Contexto: ${NUM.format(ctx)} tokens${win ? ` de ${NUM.format(win)}` : ""}`,
+    ctx != null && `Memoria ocupada (contexto): ${NUM.format(ctx)} tokens${win ? ` de ${NUM.format(win)}` : ""}. Cerca del 100 %, mejor una conversación nueva.`,
     stats.outputTokens != null && `Salida del turno: ${NUM.format(stats.outputTokens)} tokens`,
     stats.durationMs != null && `Duración: ${DEC.format(stats.durationMs / 1000)} s`,
     stats.costUsd != null && `Coste del turno: ${USD.format(stats.costUsd)} a precio de lista`,
@@ -470,7 +473,8 @@ function TurnMeter({ stats, sessionCost }: { stats: TurnStats; sessionCost: numb
   const pct = win ? (ctx / win) * 100 : null;
   return (
     <span className={`ag-usage ${pct != null && pct >= 80 ? "warn" : ""}`} title={lines.join("\n")}>
-      ctx {pct != null ? `${pct < 1 ? DEC.format(pct) : Math.round(pct)} %` : `${NUM.format(Math.round(ctx / 1000))} k`}
+      {/* «Memoria»: lo que el agente tiene presente; al llenarse, conviene una conversación nueva. */}
+      Memoria {pct != null ? `${pct < 1 ? DEC.format(pct) : Math.round(pct)} %` : `${NUM.format(Math.round(ctx / 1000))} k`}
     </span>
   );
 }
@@ -514,6 +518,15 @@ export function AgentPanel() {
   const projects = useProjectList();
   const project = useCurrentProject((s) => s.id);
   const [draft, setDraft] = useState("");
+  // Peticiones enviadas en el proyecto, la más reciente primero: ↑/↓ en el compositor.
+  const [history, setHistory] = useState<string[]>([]);
+  useEffect(() => setHistory(project ? loadHistory(project) : []), [project]);
+  const remember = (text: string) => {
+    if (!project) return;
+    const next = pushHistory(history, text);
+    setHistory(next);
+    saveHistory(project, next);
+  };
   const [task, setTask] = useState<string | null>(null);
   const readWidth = useReading((s) => s.width);
   const readSize = useReading((s) => s.size);
@@ -691,9 +704,44 @@ export function AgentPanel() {
 
   const savedClaude = { ...CLAUDE_DEFAULTS, ...projects.find((p) => p.id === project)?.claude };
   const usesClaude = (newMode ? agentKind : (attempt?.agent ?? agentKind)) === "claude";
+  const usesOpenCode = (newMode ? agentKind : (attempt?.agent ?? agentKind)) === "opencode";
+  const savedOpenCode = projects.find((p) => p.id === project)?.opencode ?? {};
   const selection = useModelSelection(usesClaude ? project : null, session, savedClaude);
   const problem = usesClaude ? selection.problem : null;
   const queue = (project && queues[project]) || [];
+  // Tarea del intento (o la elegida para el nuevo): si el borrador no dice qué tipo de trabajo es
+  // («sigue», vacío), la recomendación de modelo sale de su título y su criterio.
+  const taskKey = newMode ? task : (attempt?.task ?? task);
+  const [taskText, setTaskText] = useState("");
+  useEffect(() => {
+    setTaskText("");
+    if (!project || !taskKey) return;
+    let alive = true;
+    invoke<{ tasks: { key: string; title: string; acceptance: string }[] }>("tasks_list", { project }).then(
+      (b) => {
+        const t = b.tasks.find((x) => x.key === taskKey);
+        if (alive && t) setTaskText(`${t.title}\n${t.acceptance}`);
+      },
+      () => {},
+    );
+    return () => {
+      alive = false;
+    };
+  }, [project, taskKey]);
+  const modelPicker = project ? (
+    <ModelPicker
+      project={project}
+      view={session}
+      agent={newMode ? agentKind : ((attempt?.agent as AgentKind | undefined) ?? agentKind)}
+      setAgent={setAgentKind}
+      fixed={!newMode && !!attempt}
+      savedClaude={savedClaude}
+      savedOpenCode={savedOpenCode}
+      draft={draft}
+      taskText={taskText}
+      newAttempt={open ? null : startNew}
+    />
+  ) : null;
 
   const attachFiles = async () => {
     const root = (!newMode && attempt?.worktree) || projects.find((p) => p.id === project)?.root;
@@ -742,7 +790,19 @@ export function AgentPanel() {
   }, [project, taskAsk?.at]);
 
   // Contexto limpio para una tarea pedida en una sesión que ya relee mucho contexto.
-  const [cleanContext, setCleanContext] = useState<{ on: boolean; tokens: number } | null>(null);
+  const [taskClean, setCleanContext] = useState<CleanContext | null>(null);
+  // Conversación fría (caché caducada) con mucho contexto: por defecto, contexto limpio.
+  const [coldChoice, setColdChoice] = useState<{ at: number; on: boolean } | null>(null);
+  const lastActivity = session?.lastActivityMs ?? null;
+  const coldCtx = session?.lastTurn?.contextTokens ?? 0;
+  const idleMs = lastActivity ? Date.now() - lastActivity : 0;
+  const cold =
+    !newMode && !running && attempt?.agent === "claude" && (state?.state === "idle" || !!session?.canResume) && coldCtx >= COLD_FROM && idleMs > COLD_AFTER_MS;
+  const cleanContext: CleanContext | null =
+    taskClean ??
+    (cold ? { on: coldChoice?.at === lastActivity ? coldChoice.on : true, tokens: coldCtx, idleMin: Math.round(idleMs / 60_000) } : null);
+  const toggleCleanContext = () =>
+    taskClean ? setCleanContext((c) => c && { ...c, on: !c.on }) : cleanContext && setColdChoice({ at: lastActivity ?? 0, on: !cleanContext.on });
 
   const submit = async () => {
     if (!project || (!draft.trim() && !hasPasted(attachments)) || problem) return;
@@ -757,6 +817,7 @@ export function AgentPanel() {
     }
     if (!newMode && task) setTask(null);
     const text = withAttachments(draft, attachments, newMode ? null : (attempt?.baseRef ?? null));
+    remember(draft);
     // Con un turno en curso, la petición espera en cola.
     if (running) {
       const p = project;
@@ -821,7 +882,7 @@ export function AgentPanel() {
       <div className={`ag-head ${canStart && attempt && showAttempt ? "stacked" : ""}`}>
         <div className="ag-head-main">
         <span className="ag-provider" title={attempt?.agent === "claude" && account?.plan ? `Claude Code · plan ${account.plan}` : undefined}>
-          {label}
+          {newMode ? agentLabel(agentKind) : label}
         </span>
         <span className={dotClass(state)} />
         <span className="ag-state" title={state?.state === "failed" ? state.error : state?.state === "blocked" ? state.reason : undefined}>
@@ -894,7 +955,7 @@ export function AgentPanel() {
             )}
           </>
         ) : (
-          <button className="tb-btn icon" title="Cerrar la sesión" disabled={!open} onClick={() => project && void stop(project)}>
+          <button className="tb-btn icon" title="Cerrar la sesión" aria-label="Cerrar la sesión" disabled={!open} onClick={() => project && void stop(project)}>
             <Power size={13} />
           </button>
         )}
@@ -1032,7 +1093,7 @@ export function AgentPanel() {
         task={task}
         clearTask={() => setTask(null)}
         cleanContext={cleanContext}
-        toggleCleanContext={() => setCleanContext((c) => c && { ...c, on: !c.on })}
+        toggleCleanContext={toggleCleanContext}
         base={base}
         setBase={setBase}
         branches={branches}
@@ -1048,7 +1109,14 @@ export function AgentPanel() {
         queue={queue}
         clearQueue={() => project && setQueues((q) => ({ ...q, [project]: [] }))}
         problem={problem}
-        controls={project && usesClaude ? <SessionPickers project={project} view={session} saved={savedClaude} /> : null}
+        history={history}
+        controls={
+          project && usesClaude ? (
+            <SessionPickers project={project} view={session} saved={savedClaude} modelPicker={modelPicker} />
+          ) : project && usesOpenCode ? (
+            <OpenCodePickers project={project} view={session} saved={savedOpenCode} modelPicker={modelPicker} />
+          ) : null
+        }
       />
     </div>
   );

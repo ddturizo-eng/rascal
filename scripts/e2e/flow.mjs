@@ -14,7 +14,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createConnection } from "node:net";
+import { HELPERS, Page, debugAppRunning, git, portOpen } from "./harness.mjs";
 import { createServer } from "node:http";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -35,119 +35,10 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const t0 = Date.now();
 const log = (msg) => console.log(`[${((Date.now() - t0) / 1000).toFixed(1).padStart(6)} s] ${msg}`);
 
-function portOpen(port) {
-  return new Promise((res) => {
-    const s = createConnection({ port, host: "127.0.0.1" }, () => (s.end(), res(true)));
-    s.on("error", () => res(false));
-  });
-}
 
-function git(cwd, ...args) {
-  return execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
-}
 
-/** Cliente CDP mínimo sobre el WebSocket de Node. */
-class Page {
-  static async connect() {
-    const targets = await (await fetch(`http://127.0.0.1:${CDP_PORT}/json`)).json();
-    const page = targets.find((t) => t.type === "page" && t.url.startsWith(`http://127.0.0.1:${DEV_PORT}`));
-    if (!page) return null;
-    const ws = new WebSocket(page.webSocketDebuggerUrl);
-    await new Promise((res, rej) => ((ws.onopen = res), (ws.onerror = rej)));
-    return new Page(ws);
-  }
-  constructor(ws) {
-    this.ws = ws;
-    this.n = 0;
-    this.waiting = new Map();
-    ws.onmessage = (m) => {
-      const d = JSON.parse(m.data);
-      const w = this.waiting.get(d.id);
-      if (w) this.waiting.delete(d.id), w(d);
-    };
-  }
-  call(method, params = {}) {
-    const id = ++this.n;
-    return new Promise((res) => {
-      this.waiting.set(id, res);
-      this.ws.send(JSON.stringify({ id, method, params }));
-    });
-  }
-  async eval(expression) {
-    const r = await this.call("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
-    if (r.result?.exceptionDetails) throw new Error(r.result.exceptionDetails.exception?.description ?? r.result.exceptionDetails.text);
-    return r.result?.result?.value;
-  }
-  async shot(path) {
-    const r = await this.call("Page.captureScreenshot", { format: "png" });
-    if (r.result?.data) writeFileSync(path, Buffer.from(r.result.data, "base64"));
-  }
-  close() {
-    this.ws.close();
-  }
-}
 
-/** Funciones que se instalan en la página para manejar la interfaz como una persona. */
-const HELPERS = `
-window.__e2e = {
-  q: (sel) => document.querySelector(sel),
-  btn(text, scope = document) {
-    return [...scope.querySelectorAll("button")].find((b) => b.textContent.trim() === text || b.title === text || b.getAttribute("aria-label") === text);
-  },
-  click(text, scope) {
-    const b = this.btn(text, scope);
-    if (!b) throw new Error("no hay botón: " + text);
-    if (b.disabled) throw new Error("botón deshabilitado: " + text + (b.title ? " (" + b.title + ")" : ""));
-    b.click();
-  },
-  type(el, value) {
-    const proto = el.tagName === "TEXTAREA" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-    Object.getOwnPropertyDescriptor(proto, "value").set.call(el, value);
-    el.dispatchEvent(new Event("input", { bubbles: true }));
-  },
-  // Menús propios (PickerMenu): abre el de label y elige la opción value.
-  async openMenu(label) {
-    const btn = document.querySelector('button[aria-label="' + label + '"]');
-    // Mientras se aplica el cambio anterior, los selectores están bloqueados.
-    for (let i = 0; i < 200 && btn.disabled; i++) await new Promise((r) => setTimeout(r, 25));
-    if (btn.getAttribute("aria-expanded") !== "true") btn.click();
-    for (let i = 0; i < 40; i++) {
-      const menu = document.querySelector('[role="menu"][aria-label="' + label + '"]');
-      if (menu) return { btn, menu };
-      await new Promise((r) => setTimeout(r, 25));
-    }
-    throw new Error("no se abrió el menú " + label);
-  },
-  async choose(label, value) {
-    const { menu } = await window.__e2e.openMenu(label);
-    const item = menu.querySelector('[data-value="' + value + '"]');
-    if (!item) throw new Error("no hay opción " + value + " en " + label);
-    item.click();
-    return true;
-  },
-  async options(label) {
-    const { btn, menu } = await window.__e2e.openMenu(label);
-    const items = [...menu.querySelectorAll('[role="menuitemradio"]')].map((i) => ({ value: i.dataset.value, disabled: i.getAttribute("aria-disabled") === "true", text: i.innerText }));
-    btn.click();
-    return items;
-  },
-  value: (label) => document.querySelector('button[aria-label="' + label + '"]')?.dataset.value,
-  pick(el, value) {
-    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set.call(el, value);
-    el.dispatchEvent(new Event("change", { bubbles: true }));
-  },
-  state: () => document.querySelector(".ag-state")?.textContent ?? "",
-  badge: () => document.querySelector(".ag-check-badge")?.textContent ?? "",
-  rows: () => [...document.querySelectorAll(".ag-list > *")].map((e) => e.innerText.replace(/\\s+/g, " ").trim()),
-  openProjects() {
-    if (document.querySelector(".pj-btn").getAttribute("aria-expanded") !== "true") document.querySelector(".pj-btn").click();
-  },
-  task: (key) => [...document.querySelectorAll(".tk-item")].find((e) => e.querySelector(".tk-row code")?.textContent === key),
-  taskState: (key) => window.__e2e.task(key)?.querySelector(".tk-state")?.textContent ?? "",
-  // Alto de la cabecera de Sesión: del borde del panel al inicio de la conversación.
-  headH: () => Math.round(document.querySelector(".ag-list-wrap").getBoundingClientRect().top - document.querySelector(".agent").getBoundingClientRect().top),
-};
-true`;
+
 
 async function main() {
   if (await portOpen(DEV_PORT)) {
@@ -157,6 +48,11 @@ async function main() {
     log("el puerto 1420 está ocupado: se usa el 1421 y target/e2e (la primera vez compila desde cero)");
   }
   if (await portOpen(CDP_PORT)) throw new Error(`el puerto ${CDP_PORT} está ocupado`);
+  // Un Rascal abierto desde target/debug bloquea su .exe: la compilación de la prueba fallaría.
+  if (!SIDE_BY_SIDE && debugAppRunning()) {
+    SIDE_BY_SIDE = true;
+    log("hay un Rascal abierto desde target/debug: se usa target/e2e (la primera vez compila desde cero)");
+  }
 
   const tmp = mkdtempSync(join(tmpdir(), "rascal-e2e-"));
   const data = join(tmp, "data");
@@ -195,6 +91,8 @@ async function main() {
     RASCAL_DATA_DIR: data,
     RASCAL_WORKTREES: worktrees,
     RASCAL_CLAUDE: join(HERE, "fake-claude.cmd"),
+    RASCAL_CLAUDE_PROJECTS: join(tmp, "claude-projects"),
+    RASCAL_OPENCODE: join(HERE, "fake-opencode.cmd"),
     RASCAL_NOTIFY_LOG: notifyLog,
     RASCAL_EDITOR: join(HERE, "fake-editor.cmd"),
     E2E_EDITOR_LOG: editorLog,
@@ -219,7 +117,7 @@ async function main() {
     while (!page) {
       if (exited !== null) throw new Error(`la app terminó (código ${exited}); ver ${appLog}`);
       if (Date.now() > deadline) throw new Error(`la app no arrancó en ${BUILD_TIMEOUT / 60000} min; ver ${appLog}`);
-      page = await Page.connect().catch(() => null);
+      page = await Page.connect(CDP_PORT, DEV_PORT).catch(() => null);
       if (!page) await sleep(2000);
     }
     const until = async (what, expr, timeout = STEP_TIMEOUT) => {
@@ -371,11 +269,14 @@ async function main() {
 
     await step("modo, modelo y esfuerzo en caliente desde el compositor", async () => {
       const view = "(async () => (await window.__TAURI_INTERNALS__.invoke('agent_list')).find((s) => s.project === 'e2e'))()";
-      const has = (label) => `!!document.querySelector('button[aria-label="${label}"]')`;
+      const has = (label) => `!!document.querySelector('button[data-picker="${label}"]')`;
       await until("selectores visibles", `${has("Modo de permisos")} && ${has("Modelo")} && ${has("Esfuerzo")} && __e2e.value('Modo de permisos') === 'default'`);
       // La lista de modelos sale de `initialize` de la sesión abierta: nombre, id exacto y versiones aparte.
       const models = await page.eval("__e2e.options('Modelo')");
-      if (models.map((m) => m.value).join("|") !== "default|sonnet|claude-sim-legacy") throw new Error("modelos: " + JSON.stringify(models));
+      // Con el intento de Claude abierto, primero los de Claude; los de OpenCode salen como intento nuevo, bloqueados con la sesión viva.
+      if (models.slice(0, 3).map((m) => m.value).join("|") !== "claude:default|claude:sonnet|claude:claude-sim-legacy") throw new Error("modelos: " + JSON.stringify(models));
+      const others = models.slice(3);
+      if (!others.length || !others.every((m) => m.value.startsWith("opencode:") && m.disabled)) throw new Error("OpenCode en un intento de Claude: " + JSON.stringify(others));
       if (!models[0].text.includes("claude-sim-1") || !models[2].text.includes("sin esfuerzo")) throw new Error("detalle de modelos: " + JSON.stringify(models));
       await page.eval("__e2e.choose('Esfuerzo', 'high')");
       await until("esfuerzo en la sesión", `(async () => (await ${view}).effort === 'high')()`);
@@ -383,7 +284,7 @@ async function main() {
       await page.eval("__e2e.choose('Modo de permisos', 'plan')");
       await until("modo Plan en la sesión", `(async () => (await ${view}).mode === 'plan')()`);
       await until("aviso de modo", "__e2e.rows().some((r) => r.includes('Claude pasa a modo Plan.'))");
-      await page.eval("__e2e.choose('Modelo', 'sonnet')");
+      await page.eval("__e2e.choose('Modelo', 'claude:sonnet')");
       await until("modelo en la sesión", `(async () => (await ${view}).model === 'sonnet')()`);
       // Sonnet simulado no tiene «Muy alto»: el nivel sale deshabilitado.
       const efforts = await page.eval("__e2e.options('Esfuerzo')");
@@ -396,18 +297,18 @@ async function main() {
       await page.eval("__e2e.choose('Modo de permisos', 'bypassPermissions')");
       await page.eval("__e2e.click('Activar', document.querySelector('.ag-confirm')), true");
       await until("acceso completo en la sesión", `(async () => (await ${view}).mode === 'bypassPermissions')()`);
-      await until("marcado en rojo", "!!document.querySelector('.pk-btn.danger[aria-label=\"Modo de permisos\"]')");
+      await until("marcado en rojo", "!!document.querySelector('.pk-btn.danger[data-picker=\"Modo de permisos\"]')");
       // Guardado en el proyecto para las próximas sesiones.
       const saved = await page.eval("(async () => (await window.__TAURI_INTERNALS__.invoke('projects_list')).find((p) => p.id === 'e2e').claude)()");
       if (saved?.permissionMode !== "bypassPermissions" || saved?.model !== "sonnet" || saved?.effort !== "high") throw new Error("no se guardó en el proyecto: " + JSON.stringify(saved));
       // Un modelo sin esfuerzo invalida el nivel elegido: vuelve al de la configuración.
-      await page.eval("__e2e.choose('Modelo', 'claude-sim-legacy')");
+      await page.eval("__e2e.choose('Modelo', 'claude:claude-sim-legacy')");
       await until("esfuerzo invalidado", `(async () => { const v = await ${view}; return v.model === 'claude-sim-legacy' && v.effort === null; })()`);
       await until("aviso de esfuerzo invalidado", "__e2e.rows().some((r) => r.includes('no admite ese esfuerzo'))");
       const legacy = await page.eval("(async () => (await window.__TAURI_INTERNALS__.invoke('projects_list')).find((p) => p.id === 'e2e').claude)()");
       if (legacy?.effort) throw new Error("el esfuerzo invalidado sigue guardado: " + JSON.stringify(legacy));
       await page.eval("__e2e.choose('Modo de permisos', 'default')");
-      await page.eval("__e2e.choose('Modelo', 'default')");
+      await page.eval("__e2e.choose('Modelo', 'claude:default')");
       await until("de vuelta a Manual, modelo y esfuerzo por defecto", `(async () => { const v = await ${view}; return v.mode === 'default' && v.model === null && v.effort === null; })()`);
       // Catálogo sin sesión: la orden responde con la lista de la cuenta (simulada).
       const catalog = await page.eval("(async () => (await window.__TAURI_INTERNALS__.invoke('claude_catalog', { project: 'e2e' })).models.map((m) => m.value + ':' + m.effortLevels.length).join('|'))()");
@@ -858,12 +759,13 @@ async function main() {
       await until("tarea en el panel", `!!${item}`);
       await page.eval(`${item}.querySelector('.tk-row').click(), true`);
       await until("pedir en la sesión", `!!__e2e.btn('Pedir en la sesión', ${item})`);
+      if (!(await page.eval(`!!${item}.querySelector('button[aria-label^="Copiar la tarea"]')`))) throw new Error("la tarea no tiene «Copiar»");
       await page.eval(`__e2e.click('Pedir en la sesión', ${item}), true`);
-      await until("chip de contexto nuevo", "document.querySelector('.ag-clean')?.getAttribute('aria-checked') === 'true' && document.querySelector('.ag-clean').textContent.includes('Contexto nuevo')");
+      await until("chip de contexto nuevo", "document.querySelector('.ag-clean')?.getAttribute('aria-checked') === 'true' && document.querySelector('.ag-clean').textContent.includes('Conversación nueva')");
       if (KEEP) await page.shot(join(tmp, "contexto-nuevo.png"));
       // Se puede desactivar y volver a activar.
       await page.eval("document.querySelector('.ag-clean').click(), true");
-      await until("mismo contexto", "document.querySelector('.ag-clean').textContent.includes('Mismo contexto · 90k')");
+      await until("mismo contexto", "document.querySelector('.ag-clean').textContent.includes('Sigue la conversación · 90k')");
       await page.eval("document.querySelector('.ag-clean').click(), true");
       await page.eval("__e2e.click('Enviar'), true");
       // Conversación nueva en el mismo intento: lo anterior ya no está y la petición sí.
@@ -875,6 +777,113 @@ async function main() {
       const attemptAfter = await page.eval("document.querySelector('.ag-branch-pill code')?.textContent");
       if (attemptAfter !== attemptBefore) throw new Error(`cambió de intento: ${attemptBefore} → ${attemptAfter}`);
       if (await page.eval("!!document.querySelector('.ag-clean')")) throw new Error("el chip sigue a la vista");
+    });
+
+    await step("conversación fría (caché caducada): se propone contexto nuevo y no se reanuda", async () => {
+      await page.eval("__e2e.type(document.querySelector('.ag-compose textarea'), '/frio'), true");
+      await sleep(100);
+      await page.eval("__e2e.click('Enviar'), true");
+      await until("conversación guardada", "__e2e.state() === 'Lista' && __e2e.rows().some((r) => r.includes('Conversación guardada.'))");
+      // Recién usada no está fría: sin chip.
+      if (await page.eval("!!document.querySelector('.ag-clean')")) throw new Error("chip con la caché viva");
+      await page.eval("__e2e.click('Cerrar la sesión'), true");
+      // Cerrada, Rascal lee el transcript: última llamada hace 2 h con 90k de contexto.
+      await page.eval("__e2e.type(document.querySelector('.ag-compose textarea'), '/grande'), true");
+      await until("chip de conversación fría", "document.querySelector('.ag-clean')?.getAttribute('aria-checked') === 'true' && document.querySelector('.ag-clean').title.includes('2 h parada')");
+      if (KEEP) await page.shot(join(tmp, "contexto-frio.png"));
+      await page.eval("__e2e.click('Enviar'), true");
+      await until("conversación nueva", "__e2e.state() === 'Lista' && __e2e.rows().some((r) => r.includes('Contexto cargado.'))", 30_000);
+      const rows = await page.eval("__e2e.rows().join('\\n')");
+      if (rows.includes("reanudó la conversación") || rows.includes("Conversación guardada.")) throw new Error("reanudó la conversación fría:\n" + rows);
+    });
+
+    await step("OpenCode: recomendación, selector común con búsqueda, intento nuevo, edición, permiso y respuesta", async () => {
+      await page.eval("__e2e.click('Cerrar la sesión'), true");
+      await until("sesión cerrada", "!!__e2e.btn('Intento nuevo') && !__e2e.btn('Intento nuevo').disabled");
+      // Desde el intento de Claude (sin sesión), un modelo de OpenCode prepara un intento nuevo con él.
+      await until("OpenCode como intento nuevo", "(async () => { const { menu } = await __e2e.openMenu('Modelo'); return menu.innerText.includes('INTENTO NUEVO') && !menu.querySelector('[data-value=\"opencode:deepseek/deepseek-v4-pro\"]').getAttribute('aria-disabled'); })()");
+      await page.eval("__e2e.choose('Modelo', 'opencode:deepseek/deepseek-v4-pro')");
+      await until("modo intento nuevo", "document.querySelector('.ag-compose-bar')?.innerText.includes('Rama nueva desde') && document.querySelector('button[data-picker=\"Modelo\"]')?.dataset.value === 'opencode:deepseek/deepseek-v4-pro'");
+      // El agente sale del modelo elegido (no hay selector aparte): se lee en la cabecera.
+      const agentSel = "({ OpenCode: 'opencode', Claude: 'claude' })[document.querySelector('.ag-provider')?.textContent.trim()]";
+      // Recomendación según la petición: un cambio mecánico propone el DeepSeek gratuito; un clic lo aplica y cambia el agente.
+      await page.eval("__e2e.type(document.querySelector('.ag-compose textarea'), 'Renombra la función y formatea el archivo'), true");
+      await until("recomendación", "document.querySelector('.ag-suggest')?.innerText.includes('Sugerido: DeepSeek V4.1 Flash (gratis)')");
+      if (KEEP) {
+        await page.eval("__e2e.openMenu('Modelo').then(() => true)");
+        await page.shot(join(tmp, "modelos-recomendados.png"));
+        await page.eval("document.querySelector('button[data-picker=\"Modelo\"]').click(), true");
+        // Anchos estrechos: la barra del compositor con chip, modo, modelo y esfuerzo.
+        for (const w of [1280, 1024, 800]) {
+          await page.call("Emulation.setDeviceMetricsOverride", { width: w, height: 800, deviceScaleFactor: 1, mobile: false });
+          await sleep(300);
+          await page.shot(join(tmp, `compositor-${w}.png`));
+        }
+        await page.call("Emulation.clearDeviceMetricsOverride", {});
+        await sleep(300);
+      }
+      await page.eval("document.querySelector('.ag-suggest').click(), true");
+      await until("agente y modelo recomendados", `${agentSel} === 'opencode' && document.querySelector('button[data-picker="Modelo"]')?.dataset.value === 'opencode:opencode/deepseek-v4.1-flash-free' && !document.querySelector('.ag-suggest')`);
+      await until("MCP de OpenCode", "document.querySelector('.ag-mcp')?.textContent.includes('OpenCode')");
+      // Selector común: Claude Code y OpenCode por proveedor, los recomendados arriba, sin embeddings.
+      await until("selector común", "(async () => { const { menu } = await __e2e.openMenu('Modelo'); const t = menu.innerText; return t.includes('6 modelos de OpenCode') && t.includes('CLAUDE CODE') && t.includes('OPENCODE · DEEPSEEK') && t.includes('RECOMENDADO PARA') && !t.includes('embedding') && t.includes('gratis'); })()");
+      await page.eval(`(() => {
+        const box = document.querySelector('[role="menu"][aria-label="Modelo"] .pk-search');
+        if (document.activeElement !== box) throw new Error('la búsqueda no tiene el foco');
+        __e2e.type(box, 'qwen coder');
+        return true;
+      })()`);
+      await until("filtrado", "[...document.querySelectorAll('[role=\"menu\"][aria-label=\"Modelo\"] [role=\"menuitemradio\"]')].map((i) => i.dataset.value).join() === 'opencode:openrouter/qwen/qwen3-coder'");
+      if (KEEP) await page.shot(join(tmp, "opencode-modelos.png"));
+      await page.eval("document.querySelector('[role=\"menu\"][aria-label=\"Modelo\"] .pk-search').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })), true");
+      await until("modelo guardado", "document.querySelector('button[data-picker=\"Modelo\"]')?.dataset.value === 'opencode:openrouter/qwen/qwen3-coder'");
+      const saved = await page.eval("(async () => (await window.__TAURI_INTERNALS__.invoke('projects_list')).find((p) => p.id === 'e2e').opencode)()");
+      if (saved?.model !== "openrouter/qwen/qwen3-coder") throw new Error("modelo de OpenCode no guardado: " + JSON.stringify(saved));
+      await page.eval("__e2e.type(document.querySelector('.ag-compose textarea'), 'Crea opencode.txt'), true");
+      await sleep(100);
+      await page.eval("__e2e.click('Enviar'), true");
+      const title = await until("permiso del comando", "document.querySelector('.ag-approval .ag-approval-title')?.textContent");
+      if (!title.includes("OpenCode pide ejecutar un comando")) throw new Error("título inesperado: " + title);
+      if (!(await page.eval("document.querySelector('.ag-approval').innerText.includes('git status --short')"))) throw new Error("el permiso no muestra el comando");
+      await page.eval("__e2e.click('Permitir una vez', document.querySelector('.ag-approval')), true");
+      await until("respuesta con el modelo elegido", "__e2e.state() === 'Lista' && __e2e.rows().some((r) => r.includes('Hecho con openrouter/qwen/qwen3-coder: creé opencode.txt y git status lo muestra'))", 30_000);
+      // El mensaje del usuario va antes que lo que el agente hizo con él.
+      const order = await page.eval("(() => { const r = __e2e.rows(); return [r.findIndex((t) => t.includes('Crea opencode.txt')), r.findIndex((t) => t.includes('Editó opencode.txt'))]; })()");
+      if (!(order[0] >= 0 && order[1] > order[0])) throw new Error("orden de la conversación: " + JSON.stringify(order));
+      const a = await page.eval("(async () => (await window.__TAURI_INTERNALS__.invoke('attempt_list', { project: 'e2e' }))[0])()");
+      if (a.agent !== "opencode" || !a.sessionRef?.startsWith("ses_")) throw new Error("intento: " + JSON.stringify({ agent: a.agent, ref: a.sessionRef }));
+      if (!existsSync(join(a.worktree, "opencode.txt"))) throw new Error("OpenCode no escribió en el worktree del intento");
+      // «Editar sin preguntar» (por defecto): la edición la aprobó Rascal solo; si no, el primer permiso
+      // habría sido «pide cambiar un archivo» y no el del comando (comprobado arriba).
+      if (!(await page.eval("__e2e.rows().some((r) => r.includes('en modo Editar sin preguntar'))"))) throw new Error("falta el aviso del modo al abrir");
+      // Modo en caliente: Manual, guardado en el proyecto; «Automático» no existe en OpenCode.
+      const modes = await page.eval("__e2e.options('Modo de permisos')");
+      if (modes.map((m) => m.value).join("|") !== "default|acceptEdits|plan|bypassPermissions") throw new Error("modos de OpenCode: " + JSON.stringify(modes));
+      await page.eval("__e2e.choose('Modo de permisos', 'default')");
+      await until("modo Manual en la sesión", "__e2e.rows().some((r) => r.includes('OpenCode pasa a modo Manual'))");
+      const savedMode = await page.eval("(async () => (await window.__TAURI_INTERNALS__.invoke('projects_list')).find((p) => p.id === 'e2e').opencode.mode)()");
+      if (savedMode !== "default") throw new Error("modo de OpenCode no guardado: " + savedMode);
+      // Copiar: en la petición y en la respuesta terminada.
+      const copies = await page.eval("[...document.querySelectorAll('.ag-msg-row .ag-msg-copy')].map((b) => b.getAttribute('aria-label'))");
+      // La fila de la respuesta no hereda nada del panel (.agent): mide lo que su texto.
+      const rowH = await page.eval("Math.round(document.querySelector('.ag-msg-row.is-agent').getBoundingClientRect().height)");
+      if (rowH > 120) throw new Error(`la fila de la respuesta mide ${rowH}px: hereda estilos que no son suyos`);
+      if (!copies.includes("Copiar la petición") || !copies.includes("Copiar la respuesta (Markdown)")) throw new Error("botones de copiar: " + JSON.stringify(copies));
+      // ↑ en la caja: la petición anterior; ↓ vuelve a lo que se estaba escribiendo.
+      const arrows = await page.eval(`(async () => {
+        const box = document.querySelector('.ag-compose textarea');
+        __e2e.type(box, 'a medias');
+        await new Promise((r) => setTimeout(r, 50));
+        box.focus();
+        box.setSelectionRange(0, 0);
+        const key = async (k) => { box.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true })); await new Promise((r) => setTimeout(r, 80)); return box.value; };
+        const up = await key('ArrowUp');
+        const down = await key('ArrowDown');
+        __e2e.type(box, '');
+        return [up, down];
+      })()`);
+      if (arrows[0] !== "Crea opencode.txt" || arrows[1] !== "a medias") throw new Error("historial con flechas: " + JSON.stringify(arrows));
+      if (KEEP) await page.shot(join(tmp, "opencode.png"));
     });
 
     await step("navegación en su ancho mínimo: la pestaña se ve entera", async () => {

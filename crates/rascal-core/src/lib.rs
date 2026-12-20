@@ -6,6 +6,7 @@ pub mod job;
 pub mod ledger;
 pub mod claude;
 pub mod codex;
+pub mod opencode;
 pub mod adapter;
 pub mod attempt;
 pub mod check;

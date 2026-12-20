@@ -9,9 +9,10 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
-    "test:ui": "node --test ui/src/agent/models.test.ts ui/src/agent/paste.test.ts ui/src/agent/review.test.ts ui/src/design/palette.test.ts ui/src/design/url.test.ts ui/src/agent/turns.test.ts",
+    "test:ui": "node --test ui/src/agent/models.test.ts ui/src/agent/paste.test.ts ui/src/agent/review.test.ts ui/src/design/palette.test.ts ui/src/design/url.test.ts ui/src/agent/turns.test.ts ui/src/agent/opencode.test.ts ui/src/agent/recommend.test.ts ui/src/agent/promptHistory.test.ts",
     "tauri": "tauri",
-    "e2e": "node scripts/e2e/flow.mjs"
+    "e2e": "node scripts/e2e/flow.mjs",
+    "shots": "node scripts/shots/showcase.mjs"
   },
   "dependencies": {
     "@codemirror/language": "6.13.1",

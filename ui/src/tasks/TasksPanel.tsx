@@ -5,6 +5,13 @@ import { useCurrentProject } from "../projects";
 import { agentLabel, isOpen as sessionOpen, useAgents, type Attempt } from "../agent/store";
 import { ATTEMPT_STATE } from "../agent/AgentPanel";
 import { openPanel } from "../panels";
+import { CopyButton } from "../CopyButton";
+
+/** Tarea como texto para pegar en otra parte (un chat, un issue, otra herramienta). */
+function taskText(t: { key: string; title: string; acceptance: string }) {
+  const c = t.acceptance.trim();
+  return c ? `${t.key} · ${t.title}\n\nCriterio de aceptación: ${c}` : `${t.key} · ${t.title}`;
+}
 
 /** Espejo de `rascal_core::task` (SPEC-001). */
 type TaskState = "pending" | "ready" | "running" | "review" | "closed" | "blocked" | "done" | "discarded";
@@ -440,6 +447,7 @@ export function TasksPanel() {
                       <button className="tb-btn" onClick={() => setEditing(t.id)}>
                         <Pencil size={12} /> Editar
                       </button>
+                      <CopyButton text={taskText(t)} label="Copiar la tarea: clave, título y criterio" className="tb-btn icon" />
                     </div>
                   )}
                 </div>
