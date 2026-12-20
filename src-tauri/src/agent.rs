@@ -270,14 +270,8 @@ fn set_attempt(s: &mut Session, a: Attempt) {
 }
 
 fn notice(text: &str) -> ItemView {
-    ItemView {
-        id: format!("notice-{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos()),
-        kind: "notice".into(),
-        status: "completed".into(),
-        text: text.into(),
-        command: None,
-        exit_code: None,
-    }
+    let id = format!("notice-{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos());
+    AgentItem::new(id, "notice", "completed", text)
 }
 
 fn append_capped(s: &mut String, delta: &str) {
@@ -585,6 +579,52 @@ fn approval_text(label: &str, a: &adapter::ApprovalPrompt) -> String {
     }
 }
 
+fn images_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    Ok(crate::data_dir(app)?.join("images"))
+}
+
+/// Guarda en disco las imágenes de un resultado de herramienta (por su SHA-256, así una captura
+/// repetida no se duplica) y deja en el elemento solo la ruta: la vista de la sesión viaja entera
+/// a la UI en cada cambio y no debe arrastrar megas de base64.
+fn store_images(app: &AppHandle, item: &mut AgentItem) {
+    use base64::Engine as _;
+    if item.images.iter().all(|i| i.data.is_empty()) {
+        return;
+    }
+    let Ok(dir) = images_dir(app) else { return };
+    let _ = std::fs::create_dir_all(&dir);
+    item.images.retain_mut(|img| {
+        if img.data.is_empty() {
+            return img.path.is_some();
+        }
+        let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(img.data.as_bytes()) else { return false };
+        let ext = match img.media_type.as_str() {
+            "image/jpeg" => "jpg",
+            "image/gif" => "gif",
+            "image/webp" => "webp",
+            _ => "png",
+        };
+        let path = dir.join(format!("{}.{ext}", &rascal_core::git::sha256_hex(&bytes)[..32]));
+        if !path.exists() && std::fs::write(&path, &bytes).is_err() {
+            return false;
+        }
+        img.data.clear();
+        img.path = Some(path.to_string_lossy().into_owned());
+        true
+    });
+}
+
+/// Bytes de una imagen guardada por [`store_images`]. Solo sirve las de esa carpeta.
+#[tauri::command]
+pub fn agent_image(app: AppHandle, path: String) -> Result<tauri::ipc::Response, String> {
+    let dir = std::fs::canonicalize(images_dir(&app)?).map_err(|e| e.to_string())?;
+    let real = std::fs::canonicalize(&path).map_err(|_| "no existe esa imagen".to_string())?;
+    if !real.starts_with(&dir) {
+        return Err("esa ruta no es una imagen de la sesión".into());
+    }
+    std::fs::read(real).map(tauri::ipc::Response::new).map_err(|e| e.to_string())
+}
+
 /// Lee los eventos del agente hasta que se cierre o la sesión deje de usarlo.
 fn pump(app: AppHandle, project: String, attempt_id: i64, server: Arc<dyn AgentSession>) {
     use crate::notify::{notify, Kind};
@@ -599,7 +639,10 @@ fn pump(app: AppHandle, project: String, attempt_id: i64, server: Arc<dyn AgentS
             continue;
         };
         match ev {
-            adapter::AgentEvent::Item(item) => agents.update(&project, |s| s.upsert(item)),
+            adapter::AgentEvent::Item(mut item) => {
+                store_images(&app, &mut item);
+                agents.update(&project, |s| s.upsert(item))
+            }
             adapter::AgentEvent::Delta { item_id, delta } => agents.delta(&project, &item_id, &delta),
             adapter::AgentEvent::Approval(a) => {
                 notify(&app, &project, Kind::Approval, &approval_text(label, &a));

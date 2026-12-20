@@ -78,11 +78,91 @@ pub struct AgentItem {
     pub command: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub exit_code: Option<i64>,
+    /// Herramienta de Claude que lo produjo (`Read`, `Edit`, `mcp__…`): la UI resume con ella
+    /// («Leyó 2 archivos, editó flow.mjs»).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool: Option<String>,
+    /// Archivo que lee o cambia, si lo hay.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// Líneas añadidas y quitadas por un cambio de archivo (calculadas de la entrada de la herramienta).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub added: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub removed: Option<u32>,
+    /// Imágenes del resultado (una captura leída con `Read`, la de una herramienta MCP…). El
+    /// núcleo las trae en base64; la app las guarda en disco y deja solo la ruta.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<ItemImage>,
+    /// Lo que la herramienta dice que hace (`description` de Bash): la línea viva de la acción
+    /// en curso.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Lista de tareas del agente (`TodoWrite`): la UI muestra la última como tarjeta.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub todos: Vec<AgentTodo>,
+}
+
+/// Una tarea de la lista del agente.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentTodo {
+    pub content: String,
+    /// `pending`, `in_progress` o `completed`.
+    pub status: String,
+    /// Forma en gerundio («Ejecutando las pruebas»), para la acción en curso.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub active_form: String,
+}
+
+/// Imagen de un resultado de herramienta.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ItemImage {
+    pub media_type: String,
+    /// Base64 tal como llega; vacío cuando ya está guardada en `path`.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub data: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
 }
 
 impl AgentItem {
-    fn new(id: impl Into<String>, kind: &str, status: &str, text: impl Into<String>) -> Self {
-        AgentItem { id: id.into(), kind: kind.into(), status: status.into(), text: text.into(), command: None, exit_code: None }
+    pub fn new(id: impl Into<String>, kind: &str, status: &str, text: impl Into<String>) -> Self {
+        AgentItem {
+            id: id.into(),
+            kind: kind.into(),
+            status: status.into(),
+            text: text.into(),
+            command: None,
+            exit_code: None,
+            tool: None,
+            path: None,
+            added: None,
+            removed: None,
+            images: Vec::new(),
+            title: None,
+            todos: Vec::new(),
+        }
+    }
+}
+
+/// Líneas de un texto, como las cuenta un diff (un final sin salto de línea cuenta).
+fn line_count(s: &str) -> u32 {
+    if s.is_empty() { 0 } else { s.lines().count() as u32 }
+}
+
+/// Líneas añadidas y quitadas por una herramienta de archivo, a partir de su entrada.
+fn edit_stats(name: &str, input: &Value) -> Option<(u32, u32)> {
+    let s = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
+    match name {
+        "Write" => Some((line_count(&s(input, "content")), 0)),
+        "Edit" => Some((line_count(&s(input, "new_string")), line_count(&s(input, "old_string")))),
+        "MultiEdit" => {
+            let edits = input.get("edits")?.as_array()?;
+            Some(edits.iter().fold((0, 0), |(a, d), e| (a + line_count(&s(e, "new_string")), d + line_count(&s(e, "old_string")))))
+        }
+        _ => None,
     }
 }
 
@@ -239,7 +319,18 @@ pub struct ClaudeOptions {
     /// Esfuerzo (`low`, `medium`, `high`, `xhigh`, `max`). `None`: el de la configuración.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
+    /// Todas las herramientas integradas de Claude Code. Por defecto, solo las que se usan en un
+    /// intento ([`LEAN_TOOLS`]): cada definición viaja en cada llamada al modelo.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub all_tools: bool,
 }
+
+/// Herramientas integradas por defecto: shell, archivos, búsqueda, lista de tareas, web y salir
+/// del modo Plan. Medido con la CLI 2.1.353 (`claude -p` en una carpeta vacía, perfil aislado):
+/// el juego completo son 34,5k tokens de prompt por llamada y este unos 14,2k. Lo que queda fuera
+/// (subagentes, notebooks, tareas en segundo plano, cron…) no se usa en un intento. Las
+/// herramientas MCP de Rascal no dependen de esto.
+pub const LEAN_TOOLS: &[&str] = &["Bash", "Read", "Edit", "Write", "Glob", "Grep", "TodoWrite", "WebFetch", "WebSearch", "ExitPlanMode"];
 
 /// Niveles de esfuerzo que acepta `claude --effort`.
 pub const CLAUDE_EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
@@ -268,6 +359,23 @@ impl ClaudeOptions {
         };
         args.push("--allow-dangerously-skip-permissions".into());
         args
+    }
+
+    /// `--tools` con el juego reducido, salvo que se pidan todas. `Skill` (3,7k tokens) solo si
+    /// hay skills o comandos que usar: los del proyecto, o los del usuario con su perfil.
+    pub fn tools_args(&self, cwd: &Path) -> Vec<String> {
+        if self.all_tools {
+            return Vec::new();
+        }
+        let mut tools: Vec<&str> = LEAN_TOOLS.to_vec();
+        if cfg!(windows) {
+            tools.insert(1, "PowerShell");
+        }
+        let project_skills = [".claude/skills", ".claude/commands"].iter().any(|d| cwd.join(d).is_dir());
+        if project_skills || self.profile == ClaudeProfile::User {
+            tools.push("Skill");
+        }
+        vec!["--tools".into(), tools.join(",")]
     }
 
     /// Descripción breve para el aviso al abrir la sesión.
@@ -612,7 +720,10 @@ pub fn codex_item(item: &Value) -> Option<AgentItem> {
         }
         _ => return None,
     };
-    Some(AgentItem { id, kind: kind.into(), status, text, command, exit_code: item.get("exitCode").and_then(Value::as_i64) })
+    let mut out = AgentItem::new(id, kind, &status, text);
+    out.command = command;
+    out.exit_code = item.get("exitCode").and_then(Value::as_i64);
+    Some(out)
 }
 
 fn codex_notification(method: &str, params: &Value) -> Option<AgentEvent> {
@@ -728,6 +839,8 @@ pub struct ClaudeAgent {
     interrupting: Mutex<bool>,
     /// Elementos de herramientas vistos, para cerrarlos con su `tool_result`.
     tools: Mutex<HashMap<String, AgentItem>>,
+    /// Texto que llega a trozos (`--include-partial-messages`), hasta su mensaje completo.
+    stream: Mutex<TextStream>,
     /// Procesos del Job al empezar el turno: la CLI y, si ya existe, su shell persistente
     /// (`bash.exe` con su `conhost.exe`), que Claude Code mantiene entre comandos.
     baseline: Mutex<Vec<u32>>,
@@ -762,6 +875,7 @@ impl ClaudeAgent {
             s.model = std::env::var("RASCAL_CLAUDE_MODEL").ok().or_else(|| spec.claude.model.clone()).filter(|m| !m.trim().is_empty());
             s.permission_mode = spec.claude.permission_mode_arg().into();
             s.extra_args = spec.claude.profile_args();
+            s.extra_args.extend(spec.claude.tools_args(&spec.cwd));
             if let Some(effort) = &spec.claude.effort {
                 s.extra_args.extend(["--effort".into(), effort.clone()]);
             }
@@ -805,6 +919,7 @@ impl ClaudeAgent {
                 turns: AtomicU64::new(0),
                 interrupting: Mutex::new(false),
                 tools: Mutex::default(),
+                stream: Mutex::default(),
                 baseline: Mutex::default(),
                 models: claude_models(&init),
                 after_plan: Mutex::new(if spec.claude.permission_mode == ClaudeMode::Plan { ClaudeMode::Default } else { spec.claude.permission_mode }),
@@ -827,7 +942,7 @@ impl ClaudeAgent {
         if let Some(result) = TurnResult::from_incoming(&msg) {
             self.pending.lock().unwrap().clear();
             let interrupted = std::mem::take(&mut *self.interrupting.lock().unwrap());
-            let mut out = Vec::new();
+            let mut out: Vec<AgentEvent> = self.stream.lock().unwrap().finish().into_iter().map(AgentEvent::Item).collect();
             // Herramientas que quedaron sin resultado: el turno las cortó.
             for (_, mut item) in self.tools.lock().unwrap().drain() {
                 item.status = if interrupted { "stopped".into() } else { "failed".into() };
@@ -849,8 +964,10 @@ impl ClaudeAgent {
         }
         match msg {
             claude::Incoming::Message { msg_type, message } => match msg_type.as_str() {
+                "stream_event" => self.stream.lock().unwrap().event(&message, Instant::now()).into_iter().map(AgentEvent::Item).collect(),
                 "assistant" => {
-                    let items = claude_assistant(&message);
+                    let mut items = claude_assistant(&message);
+                    self.stream.lock().unwrap().claim(&message, &mut items);
                     let mut tools = self.tools.lock().unwrap();
                     for i in items.iter().filter(|i| i.status == "inProgress") {
                         tools.insert(i.id.clone(), i.clone());
@@ -860,10 +977,13 @@ impl ClaudeAgent {
                 "user" => {
                     let interrupting = *self.interrupting.lock().unwrap();
                     let mut tools = self.tools.lock().unwrap();
+                    let mut images = claude_result_images(&message);
                     claude_tool_results(&message)
                         .into_iter()
                         .filter_map(|(id, text, is_error)| {
                             let mut item = tools.remove(&id)?;
+                            item.images = images.iter().filter(|(i, _)| *i == id).map(|(_, img)| img.clone()).collect();
+                            images.retain(|(i, _)| *i != id);
                             item.status = match (is_error, interrupting) {
                                 (false, _) => "completed".into(),
                                 (true, true) => "stopped".into(),
@@ -1084,6 +1204,91 @@ fn rascal_tool_summary(name: &str, input: &Value) -> Option<String> {
 }
 
 /// Elementos de un mensaje `assistant`: texto y llamadas a herramientas.
+/// Texto del agente que llega a trozos (`stream_event` con `--include-partial-messages`).
+///
+/// Cada bloque de texto es un elemento `agent` en curso que crece; para no mandar la vista de
+/// la sesión entera por cada token, se emite como mucho cada [`STREAM_EVERY`] y siempre al
+/// cerrar el bloque. El mensaje `assistant` completo que llega después reutiliza el id del
+/// bloque, así el texto final sustituye al parcial en su sitio.
+#[derive(Default)]
+pub struct TextStream {
+    msg: Option<String>,
+    /// Bloques abiertos por índice: id, texto y última emisión.
+    open: HashMap<u64, (String, String, Option<Instant>)>,
+    /// Bloques cerrados que esperan su mensaje completo: mensaje, id y texto.
+    done: VecDeque<(String, String, String)>,
+}
+
+pub const STREAM_EVERY: Duration = Duration::from_millis(50);
+
+impl TextStream {
+    pub fn event(&mut self, message: &Value, now: Instant) -> Option<AgentItem> {
+        let event = message.get("event")?;
+        let index = event.get("index").and_then(Value::as_u64);
+        match event.get("type").and_then(Value::as_str)? {
+            "message_start" => {
+                self.msg = event.pointer("/message/id").and_then(Value::as_str).map(str::to_string);
+                None
+            }
+            "content_block_start" if event.pointer("/content_block/type").and_then(Value::as_str) == Some("text") => {
+                let msg = self.msg.clone()?;
+                let index = index?;
+                self.open.insert(index, (format!("{msg}-s{index}"), String::new(), None));
+                None
+            }
+            "content_block_delta" if event.pointer("/delta/type").and_then(Value::as_str) == Some("text_delta") => {
+                let (id, text, last) = self.open.get_mut(&index?)?;
+                text.push_str(event.pointer("/delta/text").and_then(Value::as_str).unwrap_or_default());
+                if text.trim().is_empty() || last.is_some_and(|l| now.duration_since(l) < STREAM_EVERY) {
+                    return None;
+                }
+                *last = Some(now);
+                Some(AgentItem::new(id.clone(), "agent", "inProgress", text.clone()))
+            }
+            "content_block_stop" => {
+                let (id, text, _) = self.open.remove(&index?)?;
+                if text.trim().is_empty() {
+                    return None;
+                }
+                self.done.push_back((self.msg.clone().unwrap_or_default(), id.clone(), text.clone()));
+                Some(AgentItem::new(id, "agent", "inProgress", text))
+            }
+            _ => None,
+        }
+    }
+
+    /// El mensaje completo: sus textos toman el id de los bloques que llegaron a trozos.
+    ///
+    /// La CLI real puede mandar el mensaje completo **antes** del `content_block_stop` de su
+    /// bloque, así que se busca primero entre los cerrados y después entre los abiertos (por
+    /// índice); el abierto que se reclama se retira, y su `content_block_stop` ya no emite nada.
+    /// Si el id del mensaje no casa, vale el texto: el parcial es el principio del completo.
+    pub fn claim(&mut self, message: &Value, items: &mut [AgentItem]) {
+        let msg = message.pointer("/message/id").and_then(Value::as_str).unwrap_or_default();
+        let same = self.msg.as_deref() == Some(msg);
+        for item in items.iter_mut().filter(|i| i.kind == "agent") {
+            let full = item.text.trim();
+            let fits = |text: &str| !text.trim().is_empty() && full.starts_with(text.trim());
+            if let Some(pos) = self.done.iter().position(|(m, _, t)| m == msg || fits(t)) {
+                item.id = self.done.remove(pos).expect("posición válida").1;
+                continue;
+            }
+            let mut open: Vec<_> = self.open.iter().filter(|(_, (_, t, _))| same || fits(t)).map(|(i, _)| *i).collect();
+            open.sort_unstable();
+            if let Some(index) = open.first() {
+                item.id = self.open.remove(index).expect("índice abierto").0;
+            }
+        }
+    }
+
+    /// Fin del turno: lo que quedó a medias se da por terminado tal cual.
+    pub fn finish(&mut self) -> Vec<AgentItem> {
+        let open = std::mem::take(&mut self.open).into_values().map(|(id, text, _)| (id, text));
+        let done = std::mem::take(&mut self.done).into_iter().map(|(_, id, text)| (id, text));
+        open.chain(done).filter(|(_, t)| !t.trim().is_empty()).map(|(id, text)| AgentItem::new(id, "agent", "completed", text)).collect()
+    }
+}
+
 pub fn claude_assistant(message: &Value) -> Vec<AgentItem> {
     let id = message.pointer("/message/id").and_then(Value::as_str).unwrap_or("assistant");
     let Some(content) = message.pointer("/message/content").and_then(Value::as_array) else { return Vec::new() };
@@ -1114,11 +1319,55 @@ pub fn claude_assistant(message: &Value) -> Vec<AgentItem> {
                 if item.command.is_none() && item.kind == "command" {
                     item.command = Some(name.to_string());
                 }
+                item.tool = Some(name.to_string());
+                item.path = input.get("file_path").or_else(|| input.get("notebook_path")).and_then(Value::as_str).map(str::to_string);
+                item.title = input.get("description").and_then(Value::as_str).filter(|d| !d.trim().is_empty()).map(|d| d.chars().take(160).collect());
+                if name == "TodoWrite" {
+                    item.todos = input
+                        .get("todos")
+                        .and_then(Value::as_array)
+                        .map(|t| {
+                            t.iter()
+                                .filter_map(|t| {
+                                    Some(AgentTodo {
+                                        content: t.get("content")?.as_str()?.to_string(),
+                                        status: t.get("status").and_then(Value::as_str).unwrap_or("pending").to_string(),
+                                        active_form: t.get("activeForm").and_then(Value::as_str).unwrap_or_default().to_string(),
+                                    })
+                                })
+                                .take(30)
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                }
+                if let Some((a, d)) = edit_stats(name, &input) {
+                    item.added = Some(a);
+                    item.removed = Some(d);
+                }
                 Some(item)
             }
             _ => None,
         })
         .collect()
+}
+
+/// Imágenes en base64 del contenido de un `tool_result` (como mucho 4, de 8 MiB cada una).
+pub fn claude_result_images(message: &Value) -> Vec<(String, ItemImage)> {
+    let Some(content) = message.pointer("/message/content").and_then(Value::as_array) else { return Vec::new() };
+    let mut out = Vec::new();
+    for b in content.iter().filter(|b| b.get("type").and_then(Value::as_str) == Some("tool_result")) {
+        let Some(id) = b.get("tool_use_id").and_then(Value::as_str) else { continue };
+        let Some(parts) = b.get("content").and_then(Value::as_array) else { continue };
+        for p in parts.iter().filter(|p| p.get("type").and_then(Value::as_str) == Some("image")).take(4) {
+            let src = &p["source"];
+            let (Some("base64"), Some(media), Some(data)) = (src["type"].as_str(), src["media_type"].as_str(), src["data"].as_str()) else { continue };
+            if !media.starts_with("image/") || data.len() > 8 * 1024 * 1024 * 4 / 3 {
+                continue;
+            }
+            out.push((id.to_string(), ItemImage { media_type: media.to_string(), data: data.to_string(), path: None }));
+        }
+    }
+    out
 }
 
 /// Resultados de herramientas en un mensaje `user`: `(tool_use_id, texto, es_error)`.
@@ -1154,6 +1403,46 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn partial_text_grows_in_place_and_the_full_message_replaces_it() {
+        let mut st = TextStream::default();
+        let t0 = Instant::now();
+        let ev = |e: Value| json!({ "type": "stream_event", "event": e });
+        assert!(st.event(&ev(json!({ "type": "message_start", "message": { "id": "msg_9" } })), t0).is_none());
+        // Un bloque de pensamiento no cuenta; el de texto es el índice 1.
+        assert!(st.event(&ev(json!({ "type": "content_block_start", "index": 0, "content_block": { "type": "thinking" } })), t0).is_none());
+        assert!(st.event(&ev(json!({ "type": "content_block_start", "index": 1, "content_block": { "type": "text", "text": "" } })), t0).is_none());
+        let a = st.event(&ev(json!({ "type": "content_block_delta", "index": 1, "delta": { "type": "text_delta", "text": "Hola" } })), t0).unwrap();
+        assert_eq!((a.id.as_str(), a.status.as_str(), a.text.as_str()), ("msg_9-s1", "inProgress", "Hola"));
+        // Dentro de la ventana no se emite; al cerrar el bloque sí, con todo el texto.
+        assert!(st.event(&ev(json!({ "type": "content_block_delta", "index": 1, "delta": { "type": "text_delta", "text": ", mundo" } })), t0 + Duration::from_millis(10)).is_none());
+        let b = st.event(&ev(json!({ "type": "content_block_stop", "index": 1 })), t0 + Duration::from_millis(20)).unwrap();
+        assert_eq!(b.text, "Hola, mundo");
+        // El mensaje completo reutiliza el id: sustituye al parcial en su sitio.
+        let full = json!({ "message": { "id": "msg_9", "content": [{ "type": "text", "text": "Hola, mundo" }] } });
+        let mut items = claude_assistant(&full);
+        st.claim(&full, &mut items);
+        assert_eq!((items[0].id.as_str(), items[0].status.as_str()), ("msg_9-s1", "completed"));
+        assert!(st.finish().is_empty());
+        // Un turno cortado a medias deja el texto terminado tal cual.
+        st.event(&ev(json!({ "type": "message_start", "message": { "id": "msg_10" } })), t0);
+        st.event(&ev(json!({ "type": "content_block_start", "index": 0, "content_block": { "type": "text" } })), t0);
+        st.event(&ev(json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "text_delta", "text": "Empie" } })), t0);
+        let left = st.finish();
+        assert_eq!((left.len(), left[0].status.as_str(), left[0].text.as_str()), (1, "completed", "Empie"));
+        // Como la CLI real: el mensaje completo llega antes del cierre del bloque. Se queda con el
+        // id del parcial y el cierre posterior no emite otro elemento (no hay duplicado).
+        st.event(&ev(json!({ "type": "message_start", "message": { "id": "msg_11" } })), t0);
+        st.event(&ev(json!({ "type": "content_block_start", "index": 2, "content_block": { "type": "text" } })), t0);
+        st.event(&ev(json!({ "type": "content_block_delta", "index": 2, "delta": { "type": "text_delta", "text": "Paso lint" } })), t0);
+        let full = json!({ "message": { "id": "msg_11", "content": [{ "type": "text", "text": "Paso lint y tests:" }] } });
+        let mut items = claude_assistant(&full);
+        st.claim(&full, &mut items);
+        assert_eq!(items[0].id, "msg_11-s2");
+        assert!(st.event(&ev(json!({ "type": "content_block_stop", "index": 2 })), t0).is_none());
+        assert!(st.finish().is_empty());
+    }
+
+    #[test]
     fn claude_assistant_maps_text_shell_file_and_other_tools() {
         let msg = json!({ "message": { "id": "msg_1", "content": [
             { "type": "thinking", "thinking": "…" },
@@ -1176,6 +1465,40 @@ mod tests {
         let items = claude_assistant(&rascal);
         assert_eq!(items[0].command.as_deref(), Some("Tareas · RAS-3 → bloqueada"));
         assert_eq!(items[1].command.as_deref(), Some("Tareas · crear «Login»"));
+    }
+
+    #[test]
+    fn claude_items_carry_tool_path_stats_and_images() {
+        let msg = json!({ "message": { "id": "m", "content": [
+            { "type": "tool_use", "id": "e1", "name": "Edit", "input": { "file_path": "a.rs", "old_string": "x\ny", "new_string": "x\ny\nz" } },
+            { "type": "tool_use", "id": "w1", "name": "Write", "input": { "file_path": "b.txt", "content": "uno\ndos\n" } },
+            { "type": "tool_use", "id": "r1", "name": "Read", "input": { "file_path": "shot.png" } },
+        ] } });
+        let items = claude_assistant(&msg);
+        assert_eq!((items[0].tool.as_deref(), items[0].path.as_deref(), items[0].added, items[0].removed), (Some("Edit"), Some("a.rs"), Some(3), Some(2)));
+        assert_eq!((items[1].added, items[1].removed), (Some(2), Some(0)));
+        assert_eq!((items[2].tool.as_deref(), items[2].path.as_deref(), items[2].added), (Some("Read"), Some("shot.png"), None));
+        let res = json!({ "message": { "content": [
+            { "type": "tool_result", "tool_use_id": "r1", "content": [
+                { "type": "image", "source": { "type": "base64", "media_type": "image/png", "data": "iVBORw0KGgo=" } },
+                { "type": "image", "source": { "type": "url", "url": "http://x" } },
+            ] },
+            { "type": "tool_result", "tool_use_id": "e1", "content": "ok" },
+        ] } });
+        let todo = json!({ "message": { "id": "m3", "content": [
+            { "type": "tool_use", "id": "t9", "name": "TodoWrite", "input": { "todos": [
+                { "content": "Leer el código", "status": "completed", "activeForm": "Leyendo el código" },
+                { "content": "Cambiarlo", "status": "in_progress", "activeForm": "Cambiándolo" },
+            ] } },
+            { "type": "tool_use", "id": "b9", "name": "Bash", "input": { "command": "pnpm test", "description": "Ejecuta las pruebas" } },
+        ] } });
+        let t = claude_assistant(&todo);
+        assert_eq!(t[0].todos.len(), 2);
+        assert_eq!((t[0].todos[1].status.as_str(), t[0].todos[1].active_form.as_str()), ("in_progress", "Cambiándolo"));
+        assert_eq!(t[1].title.as_deref(), Some("Ejecuta las pruebas"));
+        let imgs = claude_result_images(&res);
+        assert_eq!(imgs.len(), 1);
+        assert_eq!((imgs[0].0.as_str(), imgs[0].1.media_type.as_str(), imgs[0].1.data.as_str()), ("r1", "image/png", "iVBORw0KGgo="));
     }
 
     #[test]
@@ -1294,6 +1617,16 @@ mod tests {
         assert!(line.contains("--permission-mode default"), "{line}");
         assert!(line.contains("--setting-sources project,local"), "{line}");
 
+        // Juego reducido por defecto; Skill solo con skills del proyecto; todas si se piden.
+        let dir = std::env::temp_dir().join(format!("rascal-tools-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let lean = ClaudeOptions::default().tools_args(&dir);
+        assert_eq!(lean[0], "--tools");
+        assert!(lean[1].contains("Bash,") && lean[1].contains("ExitPlanMode") && !lean[1].contains("Skill") && !lean[1].contains("Agent"));
+        std::fs::create_dir_all(dir.join(".claude/skills")).unwrap();
+        assert!(ClaudeOptions::default().tools_args(&dir)[1].ends_with(",Skill"));
+        assert!(ClaudeOptions { all_tools: true, ..Default::default() }.tools_args(&dir).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
         let user: ClaudeOptions = serde_json::from_value(json!({ "profile": "user", "permissionMode": "acceptEdits" })).unwrap();
         let line = args(user.clone());
         assert!(line.contains("--permission-mode acceptEdits"), "{line}");

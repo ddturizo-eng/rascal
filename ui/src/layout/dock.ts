@@ -38,8 +38,8 @@ export const componentOf = (c: string) => LEGACY[c] ?? c;
 /** Mínimos por componente: por debajo, cabeceras y filas se recortan hasta no leerse. */
 // nav: la pestaña «Proyecto» y las tres acciones del grupo necesitan ~176 px; a 180 dockview
 // mandaba la pestaña al desplegable («Proye ⌄ 1», AUDITORIA-UI-01 P2-I).
-const MIN_WIDTH: Record<string, number> = { nav: 204, session: 420, tasks: 260, settings: 320, terminal: 240, services: 320 };
-const MIN_HEIGHT: Record<string, number> = { session: 220, terminal: 110, services: 140, tasks: 160, settings: 200, nav: 160 };
+const MIN_WIDTH: Record<string, number> = { nav: 204, session: 420, review: 560, refs: 360, preview: 420, tasks: 260, settings: 320, terminal: 240, services: 320 };
+const MIN_HEIGHT: Record<string, number> = { session: 220, review: 260, terminal: 110, services: 140, tasks: 160, settings: 200, nav: 160 };
 const BASE_MIN = 120;
 
 /** Por debajo de este ancho los laterales se colapsan solos; por encima de `WIDE`, vuelven. */
@@ -294,7 +294,7 @@ export function adaptToWidth(api: DockviewApi, width: number) {
     const keep = api.activeGroup;
     for (const g of api.groups) {
       if (g === keep || collapsed[g.id] || g.api.location.type !== "grid") continue;
-      if (g.panels.some((p) => componentOf(p.api.component) === "session")) continue;
+      if (g.panels.some((p) => ["session", "review"].includes(componentOf(p.api.component)))) continue;
       if (naturalAxis(g) === "x") collapse(api, g, "x", { auto: true });
     }
   } else if (width > WIDE) {

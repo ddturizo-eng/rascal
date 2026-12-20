@@ -514,6 +514,7 @@ export function CheckBar({
       )}
       {running && <div className="ag-check-note">No edites el worktree mientras corre el check: cualquier cambio invalida el resultado.</div>}
       {detail && <div className="ag-check-note">{detail}</div>}
+      {info && !configured && !closed && <div className="ag-check-note">Para aprobar hace falta un check que pase sobre estos cambios: configúralo con el lápiz.</div>}
       {error && <div className="ag-check-note bad">{error}</div>}
       {showOutput && (output || running) && (
         <pre className="ag-check-output" ref={outRef}>

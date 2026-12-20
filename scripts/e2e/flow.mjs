@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createConnection } from "node:net";
+import { createServer } from "node:http";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, "..", "..");
@@ -428,6 +429,9 @@ async function main() {
         }
         throw new Error(`el editor no recibió ${folder}: ${existsSync(editorLog) ? readFileSync(editorLog, "utf8") : "(sin llamadas)"}`);
       };
+      // Va en «⋯» de la cabecera.
+      await page.eval("document.querySelector('.ag-head button[aria-label=\"Más opciones\"]').click(), true");
+      await until("menú ⋯ abierto", "!!__e2e.btn('Abrir el intento en VS Code')");
       await page.eval("__e2e.click('Abrir el intento en VS Code'), true");
       await opened(worktree);
       await page.eval("__e2e.click('Abrir el proyecto en VS Code'), true");
@@ -556,6 +560,56 @@ async function main() {
       await until("intento en la navegación", `document.querySelector('.nav .row.attempt.on')?.innerText.includes(${JSON.stringify(a.name)})`);
     });
 
+    await step("panel Revisión: archivos, diff, comentario en una línea y pedir cambios", async () => {
+      // El intento nuevo sale de main, que ya tiene saludo.txt: se le añade un archivo a mano.
+      const wt = await page.eval("(async () => (await window.__TAURI_INTERNALS__.invoke('attempt_list', { project: 'e2e' }))[0].worktree)()");
+      writeFileSync(join(wt, "notas.txt"), "primera línea\nsegunda línea\n");
+      // En Review, delante va Revisión (archivos, diff y check) y Sesión queda como pestaña detrás.
+      await page.eval("__e2e.click('Review'), true");
+      await until("panel Revisión con el archivo", "[...document.querySelectorAll('.rv .rv-file')].some((f) => f.textContent.includes('notas.txt'))");
+      const tabs = await page.eval("[...document.querySelectorAll('.dv-tab')].map((t) => t.textContent.trim())");
+      if (!tabs.includes("Revisión") || !tabs.includes("Sesión")) throw new Error("pestañas de Review: " + JSON.stringify(tabs));
+      await until(
+        "diff abierto solo, con cifras y check",
+        "document.querySelector('.rv-totals')?.textContent.includes('+2') && !!document.querySelector('.rv .cm-editor') && document.querySelector('.rv-diff').innerText.includes('primera línea') && !!document.querySelector('.rv .ag-check')",
+      );
+      // Comentar la línea 1 pulsando su número.
+      await page.eval(`(() => {
+        const g = [...document.querySelectorAll('.rv .cm-lineNumbers .cm-gutterElement')].find((e) => e.textContent.trim() === '1');
+        const r = g.getBoundingClientRect();
+        g.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, clientX: r.x + 2, clientY: r.y + r.height / 2 }));
+        return true;
+      })()`);
+      await until("formulario del comentario", "document.querySelector('.rv-draft')?.innerText.includes('notas.txt:1') && document.activeElement === document.querySelector('.rv-draft textarea')");
+      await page.eval("__e2e.type(document.querySelector('.rv-draft textarea'), 'Numera las dos líneas'), true");
+      await page.eval("__e2e.click('Guardar comentario'), true");
+      await until("comentario bajo su línea", "document.querySelector('.rv .cm-editor .rv-note')?.innerText.includes('Numera las dos líneas') && !!document.querySelector('.rv-file.on .rv-file-notes')");
+      const stored = await page.eval("Object.keys(localStorage).filter((k) => k.startsWith('rascal.review.comments.e2e.')).map((k) => localStorage.getItem(k)).join('')");
+      if (!stored.includes("Numera las dos líneas")) throw new Error("el comentario no se guardó: " + stored);
+      // Marcar como visto.
+      await page.eval("document.querySelector('.rv-file.on .rv-seen').click(), true");
+      await until("progreso de lo visto", "document.querySelector('.rv-progress')?.textContent.trim() === '1 de 1 vistos' && document.querySelector('.rv-file.on .rv-seen').getAttribute('aria-checked') === 'true'");
+      if (KEEP) await page.shot(join(tmp, "revision.png"));
+      // Pedir cambios: el agente recibe los comentarios en un turno del mismo intento.
+      await page.eval("__e2e.click('Pedir cambios (1)'), true");
+      await until("resumen de la petición", "document.querySelector('.rv-request-list')?.innerText.includes('notas.txt:1')");
+      await page.eval("__e2e.type(document.querySelector('.rv-request textarea'), 'Sin tocar nada más.'), true");
+      if (KEEP) await page.shot(join(tmp, "pedir-cambios.png"));
+      await page.eval("__e2e.click('Enviar a Claude'), true");
+      await until(
+        "petición en la conversación",
+        "__e2e.rows().some((r) => r.includes('Revisé los cambios del intento') && r.includes('notas.txt:1') && r.includes('Numera las dos líneas') && r.includes('Además: Sin tocar nada más.'))",
+      );
+      await until("aprobación del turno de cambios", "!!document.querySelector('.ag-approval')");
+      await page.eval("__e2e.click('Permitir una vez', document.querySelector('.ag-approval')), true");
+      await until("turno de cambios terminado", "__e2e.state() === 'Lista'");
+      // Enviados, los comentarios se vacían.
+      const left = await page.eval("Object.keys(localStorage).filter((k) => k.startsWith('rascal.review.comments.e2e.')).length");
+      if (left) throw new Error("quedaron comentarios tras pedir los cambios");
+      await page.eval("__e2e.click('Build'), true");
+      await until("de vuelta en Build", "!!document.querySelector('.ag-list') && !document.querySelector('.rv')");
+    });
+
     await step("conversación: comando completo, «Ir al final», anuncio y movimiento", async () => {
       // Velo de legibilidad bajo todo el panel Sesión (P2-H): con --panel-alpha 0,6, 0,625 de negro;
       // la lista ya no lleva el suyo (no se suma dos veces).
@@ -581,6 +635,9 @@ async function main() {
       // El comando no cabe en el resumen (elipsis); desplegado se lee entero, ajustado y con copiar.
       const tool = "[...document.querySelectorAll('.ag-tool')].find((t) => t.querySelector('summary code')?.title.includes('--no-cache'))";
       await until("comando largo en la conversación", `(() => { const t = ${tool}; return !!t && t.querySelector('.ag-tool-state').textContent === 'terminado'; })()`);
+      // La acción va dentro de su línea gris: se despliega primero.
+      await page.eval(`(${tool}).closest('.ag-line').querySelector('summary').click(), true`);
+      await until("línea desplegada", `(${tool}).closest('.ag-line').open`);
       const cut = await page.eval(`(() => { const c = (${tool}).querySelector('summary code'); return c.scrollWidth > c.clientWidth; })()`);
       if (!cut) throw new Error("el comando largo no se corta en el resumen: la prueba no prueba nada");
       await page.eval(`(${tool}).querySelector('summary').click(), true`);
@@ -664,10 +721,10 @@ async function main() {
       // Vio las seis herramientas, la tarea cerrada de antes, sin pedir permiso y con el contexto de Rascal.
       for (const want of ["tasks_list", "task_start", `${TASK} [closed]`, "Permisos: mcp__rascal", "Contexto: sí"]) if (!reply.includes(want)) throw new Error(`falta «${want}» en: ${reply}`);
       // Lo hecho se ve en la conversación con nombres legibles, sin aprobaciones pendientes.
-      // Las cinco acciones seguidas van en un grupo plegado (P2-G): recuento, sin fallos y la última;
-      // al abrirlo se ven todas con nombres legibles.
-      const group = "[...document.querySelectorAll('.ag-tool-group')].find((g) => g.textContent.includes('Tareas · crear «Exportar CSV»'))";
-      await until("acciones agrupadas y plegadas", `(() => { const g = ${group}; return !!g && !g.open && g.querySelector('.ag-group-count').textContent === '5 acciones' && !g.querySelector('.ag-group-failed') && g.querySelector('.ag-group-last').textContent.includes('preparar un intento'); })()`);
+      // Las cinco acciones seguidas son una línea gris plegada, en lenguaje normal y sin fallos;
+      // al abrirla se ven todas con nombres legibles.
+      const group = "[...document.querySelectorAll('.ag-line')].find((g) => g.textContent.includes('Tareas · crear «Exportar CSV»'))";
+      await until("acciones en una línea plegada", `(() => { const g = ${group}; return !!g && !g.open && g.querySelector('.ag-line-text').textContent === 'Gestionó tareas (5)' && !g.classList.contains('bad'); })()`);
       if (KEEP) await page.eval(`(${group}).scrollIntoView({ block: 'center' }), true`), await page.shot(join(tmp, "grupo.png"));
       await page.eval(`(${group}).querySelector('summary').click(), true`);
       await until("herramientas en la conversación", "__e2e.rows().some((r) => r.includes('Tareas · crear «Exportar CSV»')) && __e2e.rows().some((r) => r.includes('→ bloqueada'))");
@@ -724,6 +781,102 @@ async function main() {
       await until("intento anterior mostrado", `document.querySelector('.ag-attempt-pick')?.selectedOptions[0]?.textContent.startsWith('${TASK}-1')`);
     });
 
+    await step("conversación como en Claude: tareas, captura a la vista, acción en curso, cambios y respuestas", async () => {
+      await page.eval("__e2e.type(document.querySelector('.ag-compose textarea'), '/captura'), true");
+      await sleep(100);
+      await page.eval("__e2e.click('Enviar'), true");
+      // Antes de que llegue nada, «Pensando…» con su tiempo.
+      await until("pensando tras enviar", "(() => { const t = document.querySelector('.ag-thinking'); return !!t && /\\d+ s/.test(t.textContent); })()");
+      // Mientras corre el comando, la línea dice lo que hace y cuánto lleva.
+      const live = await until("acción en curso con su tiempo", "(() => { const l = document.querySelector('.ag-line.live'); return l && /^\\d+ s$/.test(l.querySelector('.ag-line-time')?.textContent ?? '') ? l.querySelector('.ag-line-text').textContent : null; })()");
+      if (live !== "Pasa las pruebas de la interfaz") throw new Error("línea viva: " + live);
+      await until("lista de tareas en curso", "document.querySelectorAll('.ag-todos').length === 1 && document.querySelector('.ag-todos header b').textContent === 'Pasando las pruebas'");
+      // La captura leída se ve a tamaño de lectura.
+      await until("captura a la vista", "(() => { const i = document.querySelector('.ag-line-wrap .ag-img img'); return !!i && i.complete && i.naturalWidth === 320; })()");
+      // La respuesta final crece en su sitio, sin saltar entera, y luego queda terminada.
+      const partial = await until("respuesta creciendo", "(() => { const m = document.querySelector('.ag-msg.from-agent.live'); const t = m?.innerText.trim() ?? ''; return t.length > 0 && t.length < 40 && t.startsWith('Listo') ? t : null; })()");
+      if (!"Listo: ajusté los estilos y las pruebas pasan.".startsWith(partial)) throw new Error("texto parcial: " + partial);
+      await until("turno terminado", "__e2e.state() === 'Lista' && __e2e.rows().some((r) => r.includes('las pruebas pasan')) && !document.querySelector('.ag-msg.live') && !document.querySelector('.ag-thinking')");
+      if ((await page.eval("[...document.querySelectorAll('.ag-msg.from-agent')].filter((e) => e.innerText.includes('las pruebas pasan')).length")) !== 1) throw new Error("respuesta duplicada");
+      const line = await page.eval("[...document.querySelectorAll('.ag-line-text')].map((e) => e.textContent).find((t) => t.includes('captura.png'))");
+      if (line !== "Leyó captura.png, editó app.css, creó nuevo.ts, ejecutó un comando") throw new Error("línea de acciones: " + line);
+      const stats = await page.eval("[...document.querySelectorAll('.ag-line')].find((l) => l.textContent.includes('captura.png')).querySelector('.ag-stats').textContent");
+      if (stats !== "+7 −2") throw new Error("cifras de la línea: " + stats);
+      if ((await page.eval("document.querySelector('.ag-todos header span').textContent")) !== "3 de 3") throw new Error("tareas sin terminar");
+      // Tarjeta de cambios al final del turno.
+      const card = await until("tarjeta de cambios", "(() => { const c = [...document.querySelectorAll('.ag-changes')].pop(); return c ? c.innerText.replace(/\\s+/g, ' ') : null; })()");
+      if (!card.includes("Se modificaron 2 archivos +7 −2") || !card.includes("app.css") || !card.includes("nuevo.ts")) throw new Error("tarjeta: " + card);
+      // Respuestas rápidas a la pregunta final: rellenan el compositor y se apartan.
+      await until("respuestas rápidas", "JSON.stringify([...document.querySelectorAll('.ag-replies .tb-btn:not(.icon)')].map((b) => b.textContent)) === JSON.stringify(['Lo pruebas primero', 'Lo mergeo ya'])");
+      if (KEEP) {
+        await page.eval("document.querySelector('.ag-list').scrollTop = 1e9, true"), await sleep(200), await page.shot(join(tmp, "conversacion.png"));
+        await page.eval("document.querySelector('.ag-line-wrap .ag-img').scrollIntoView({ block: 'center' }), true"), await sleep(200), await page.shot(join(tmp, "conversacion-captura.png"));
+      }
+      await page.eval("__e2e.click('Lo pruebas primero'), true");
+      await until("respuesta en el compositor", "document.querySelector('.ag-compose textarea').value === 'Lo pruebas primero' && !document.querySelector('.ag-replies')");
+      await page.eval("__e2e.type(document.querySelector('.ag-compose textarea'), ''), true");
+      // La captura se amplía encima de todo y se cierra con Escape.
+      await page.eval("document.querySelector('.ag-line-wrap .ag-img').click(), true");
+      await until("captura ampliada", "!!document.querySelector('.ag-lightbox img')");
+      for (const type of ["keyDown", "keyUp"]) await page.call("Input.dispatchKeyEvent", { type, key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+      await until("captura cerrada", "!document.querySelector('.ag-lightbox')");
+    });
+
+    await step("Claude termina una tarea: queda en revisión con su evidencia, y Tareas se refresca a mano", async () => {
+      await page.eval("__e2e.type(document.querySelector('.ag-compose textarea'), '/revision'), true");
+      await sleep(100);
+      await page.eval("__e2e.click('Enviar'), true");
+      await until("turno de revisión terminado", "__e2e.state() === 'Lista' && __e2e.rows().some((r) => r.includes('Hecho: '))");
+      const reply = await page.eval("__e2e.rows().find((r) => r.includes('Hecho: '))");
+      if (!reply.includes("queda en revisión")) throw new Error("respuesta: " + reply);
+      const t = await page.eval("(async () => (await window.__TAURI_INTERNALS__.invoke('tasks_list', { project: 'e2e' })).tasks.find((t) => t.title === 'Documentar la API'))()");
+      if (t.state !== "review" || t.mark?.by !== "claude" || !t.mark.note.includes("PATCH")) throw new Error("tarea: " + JSON.stringify(t));
+      // En el panel: arriba (pide atención), con la evidencia y «Revisar».
+      await page.eval("[...document.querySelectorAll('.nav .row')].find((e) => e.querySelector('.nav-label')?.textContent === 'Tareas').click(), true");
+      await page.eval("__e2e.click('Refrescar tareas'), true");
+      await until("refresco con giro", "!!document.querySelector('.tk-refresh.spinning')");
+      await until("refresco terminado", "!document.querySelector('.tk-refresh.spinning')");
+      const item = `document.querySelector('.tk-item[data-key="${t.key}"]')`;
+      await until("tarea en revisión en el panel", `!!${item} && ${item}.innerText.includes('En revisión')`);
+      await page.eval(`${item}.querySelector('.tk-row').click(), true`);
+      await until("evidencia y Revisar", `${item}.innerText.includes('Claude la marcó en revisión: docs/api.md cubre') && !!__e2e.btn('Revisar', ${item})`);
+      if (KEEP) await page.shot(join(tmp, "tarea-revision.png"));
+      await page.eval(`${item}.querySelector('.tk-row').click(), true`);
+      await page.eval("[...document.querySelectorAll('.nav .row')].find((e) => e.querySelector('.nav-label')?.textContent === 'Sesión').click(), true");
+    });
+
+    await step("tarea nueva en una conversación cargada: se envía con contexto limpio en el mismo intento", async () => {
+      await page.eval("__e2e.type(document.querySelector('.ag-compose textarea'), '/grande'), true");
+      await sleep(100);
+      await page.eval("__e2e.click('Enviar'), true");
+      await until("conversación cargada", "__e2e.state() === 'Lista' && __e2e.rows().some((r) => r.includes('Contexto cargado.'))");
+      const attemptBefore = await page.eval("document.querySelector('.ag-branch-pill code')?.textContent");
+      const t = await page.eval("window.__TAURI_INTERNALS__.invoke('task_create', { project: 'e2e', title: 'Revisar el README', acceptance: 'el README enlaza la guía' }).then((b) => b.tasks.find((t) => t.title === 'Revisar el README'))");
+      await page.eval("[...document.querySelectorAll('.nav .row')].find((e) => e.querySelector('.nav-label')?.textContent === 'Tareas').click(), true");
+      await page.eval("__e2e.click('Refrescar tareas'), true");
+      const item = `document.querySelector('.tk-item[data-key="${t.key}"]')`;
+      await until("tarea en el panel", `!!${item}`);
+      await page.eval(`${item}.querySelector('.tk-row').click(), true`);
+      await until("pedir en la sesión", `!!__e2e.btn('Pedir en la sesión', ${item})`);
+      await page.eval(`__e2e.click('Pedir en la sesión', ${item}), true`);
+      await until("chip de contexto nuevo", "document.querySelector('.ag-clean')?.getAttribute('aria-checked') === 'true' && document.querySelector('.ag-clean').textContent.includes('Contexto nuevo')");
+      if (KEEP) await page.shot(join(tmp, "contexto-nuevo.png"));
+      // Se puede desactivar y volver a activar.
+      await page.eval("document.querySelector('.ag-clean').click(), true");
+      await until("mismo contexto", "document.querySelector('.ag-clean').textContent.includes('Mismo contexto · 90k')");
+      await page.eval("document.querySelector('.ag-clean').click(), true");
+      await page.eval("__e2e.click('Enviar'), true");
+      // Conversación nueva en el mismo intento: lo anterior ya no está y la petición sí.
+      await until("conversación nueva con la tarea", `!__e2e.rows().some((r) => r.includes('Contexto cargado.')) && __e2e.rows().some((r) => r.includes('Trabaja en la tarea ${t.key}'))`, 30_000);
+      // El turno del simulado pide escribir un archivo: se rechaza y termina.
+      await until("aprobación del turno", "!!__e2e.btn('Rechazar y terminar el turno')");
+      await page.eval("__e2e.click('Rechazar y terminar el turno'), true");
+      await until("turno terminado", "__e2e.state() === 'Lista'");
+      const attemptAfter = await page.eval("document.querySelector('.ag-branch-pill code')?.textContent");
+      if (attemptAfter !== attemptBefore) throw new Error(`cambió de intento: ${attemptBefore} → ${attemptAfter}`);
+      if (await page.eval("!!document.querySelector('.ag-clean')")) throw new Error("el chip sigue a la vista");
+    });
+
     await step("navegación en su ancho mínimo: la pestaña se ve entera", async () => {
       // Antes (mínimo de 180 px) dockview mandaba la pestaña al desplegable: «Proye ⌄ 1» (P2-I).
       const sashes = "[...document.querySelectorAll('.dv-horizontal > .dv-sash-container > .dv-sash.dv-enabled')]";
@@ -755,6 +908,118 @@ async function main() {
       await mouse("mouseMoved", geo.x, now.y);
       await mouse("mouseReleased", geo.x, now.y);
       await sleep(300);
+    });
+
+    await step("Design: Preview con viewport, consola y captura a Claude; Referencias con recorte y paleta", async () => {
+      // Página local: dos bloques de color, un error y un aviso de consola.
+      const html = `<!doctype html><meta name="viewport" content="width=device-width"><title>Pedidos</title>
+        <style>body{margin:0;background:#101012;color:#eee;font:16px system-ui}header{height:120px;background:#f05a28}main{padding:24px}</style>
+        <header></header><main><h1>Pedidos</h1><p id="w"></p></main>
+        <script>document.getElementById("w").textContent = innerWidth; console.error("fallo de prueba"); console.warn("aviso de prueba");</script>`;
+      // /login imita un inicio de sesión en ventana emergente: avisa a quien la abrió y se cierra.
+      const login = `<!doctype html><title>Entrar</title><p>Entrando…</p><script>opener.postMessage("sesion-ok", "*"); setTimeout(() => close(), 300);</script>`;
+      const otra = `<!doctype html><title>Otra</title><p>otra</p>`;
+      const server = createServer((req, res) =>
+        res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(req.url.startsWith("/login") ? login : req.url.startsWith("/otra") ? otra : html),
+      );
+      await new Promise((r) => server.listen(0, "127.0.0.1", r));
+      const url = `http://127.0.0.1:${server.address().port}/`;
+      try {
+        await page.eval("__e2e.click('Design'), true");
+        await until("paneles de Design", "!!document.querySelector('.dz-url[aria-label=\\'Dirección de la app\\']') && !!document.querySelector('.dz-url[aria-label=\\'Dirección\\']')");
+        // Preview: abrir, consola con el error y el aviso.
+        await page.eval(`(() => { const i = document.querySelector(".dz-url[aria-label='Dirección de la app']"); __e2e.type(i, ${JSON.stringify(url)}); i.form.requestSubmit(); return true; })()`);
+        await until("consola de la Preview", "document.querySelector('.dz-console .dz-count.err')?.textContent === '1 error' && document.querySelector('.dz-console .dz-count.warn')?.textContent === '1 aviso'");
+        const inv = (cmd, args) => page.eval(`window.__TAURI_INTERNALS__.invoke(${JSON.stringify(cmd)}, ${JSON.stringify(args)})`);
+        const inPreview = async (expr) => (await inv("design_cdp", { kind: "preview", method: "Runtime.evaluate", params: { expression: expr, awaitPromise: true, returnByValue: true } })).result?.value;
+        // La página no puede usar Rascal: los comandos propios se rechazan desde un origen remoto.
+        const ipc = await inPreview("(async () => { try { await window.__TAURI_INTERNALS__.invoke('projects_list'); return 'permitido'; } catch (e) { return 'rechazado: ' + e; } })()");
+        if (!String(ipc).startsWith("rechazado")) throw new Error("la Preview pudo llamar a Rascal: " + ipc);
+        // Viewport móvil: la página se maqueta a 390 px.
+        await page.eval("document.querySelector('.dz-bar .seg button[aria-label^=\\'Móvil\\']').click(), true");
+        await until("viewport móvil", "document.querySelector('.dz-console .dz-scale')?.textContent.startsWith('390×844')");
+        await sleep(300);
+        await inv("design_nav", { kind: "preview", action: "reload" });
+        await sleep(800);
+        const w = await inPreview("document.getElementById('w').textContent");
+        if (w !== "390") throw new Error("ancho dentro de la Preview móvil: " + w);
+        // Rejilla de 8 px dentro de la página.
+        await page.eval("(() => { const s = document.querySelector('.dz-select[aria-label=Rejilla]'); s.value = '8px'; s.dispatchEvent(new Event('change', { bubbles: true })); return true; })()");
+        await until("rejilla", "document.querySelector('.dz-hint')?.textContent.includes('8 px')");
+        for (let i = 0; i < 20 && !(await inPreview("!!document.getElementById('__rascal_grid')")); i++) await sleep(150);
+        if (!(await inPreview("!!document.getElementById('__rascal_grid')"))) throw new Error("no se puso la rejilla en la página");
+        // Enviar a Claude: captura + viewport + consola al compositor de Sesión.
+        await page.eval("__e2e.click('Enviar a Claude'), true");
+        await until(
+          "borrador con la captura",
+          "(document.querySelector('.ag-compose textarea')?.value ?? '').includes('Captura de la Preview de Pedidos') && document.querySelector('.ag-compose textarea').value.includes('Viewport: 390×844') && document.querySelector('.ag-compose textarea').value.includes('error: fallo de prueba') && [...document.querySelectorAll('.ag-compose-chip')].some((c) => (c.title ?? '').endsWith('.png'))",
+        );
+        if (await inPreview("!!document.getElementById('__rascal_grid')") !== true) throw new Error("la rejilla no volvió tras la captura");
+        const refs = await inv("design_refs", { project: PROJECT });
+        // La captura sale en píxeles del dispositivo: se comprueba la proporción del viewport.
+        log(`    captura de la Preview: ${refs[0]?.width}×${refs[0]?.height}`);
+        if (refs.length !== 1 || refs[0].source !== "preview" || Math.abs(refs[0].width / refs[0].height - 390 / 844) > 0.02 || !existsSync(refs[0].path)) throw new Error("captura de la Preview: " + JSON.stringify(refs));
+        await page.eval("__e2e.type(document.querySelector('.ag-compose textarea'), ''), true");
+        await page.eval("[...document.querySelectorAll('.ag-compose-chip button')].forEach((b) => b.click()), true");
+        // Referencias: abrir la misma página, recortar la cabecera naranja con el ratón.
+        await page.eval("__e2e.click('Design'), true").catch(() => {});
+        await page.eval("document.querySelector('.dv-tab')?.isConnected && [...document.querySelectorAll('.dv-tab')].find((t) => t.textContent.trim() === 'Referencias')?.click(), true");
+        await page.eval(`(() => { const i = document.querySelector(".dz-url[aria-label='Dirección']"); __e2e.type(i, ${JSON.stringify(url)}); i.form.requestSubmit(); return true; })()`);
+        await until("referencia abierta", "!__e2e.btn('Recortar')?.disabled");
+        await sleep(500);
+        await page.eval("__e2e.click('Recortar'), true");
+        await until("modo recorte", "__e2e.btn('Recortando…') !== null");
+        await sleep(300);
+        const mouse = (type, x, y) => inv("design_cdp", { kind: "refs", method: "Input.dispatchMouseEvent", params: { type, x, y, button: "left", clickCount: 1 } });
+        await mouse("mousePressed", 10, 10);
+        await mouse("mouseMoved", 200, 100);
+        await mouse("mouseReleased", 200, 100);
+        await until("recorte guardado", "document.querySelectorAll('.dz-ref').length === 2 && document.querySelectorAll('.dz-ref')[0].querySelectorAll('.dz-swatch').length >= 1");
+        const cut = (await inv("design_refs", { project: PROJECT }))[0];
+        log(`    recorte: ${cut.width}×${cut.height}`);
+        if (cut.source !== "refs" || cut.width < 190 || Math.abs(cut.width / cut.height - 190 / 90) > 0.05) throw new Error("recorte: " + JSON.stringify({ w: cut.width, h: cut.height, s: cut.source }));
+        if (cut.palette[0] !== "#f05a28") throw new Error("paleta del recorte: " + JSON.stringify(cut.palette));
+        if (KEEP) {
+          // Las vistas nativas no salen en la captura del documento principal: la ventana entera
+          // se captura con PrintWindow.
+          await sleep(300);
+          try {
+            execFileSync("powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", join(HERE, "winshot.ps1"), join(tmp, "design.png")], { stdio: "pipe" });
+          } catch (e) {
+            log(`    sin captura de la ventana: ${String(e.stderr ?? e).trim().split("\n")[0]}`);
+          }
+        }
+        // Inicio de sesión en ventana emergente: ventana real con window.opener, que se cierra sola.
+        const inRefs = async (expr) => (await inv("design_cdp", { kind: "refs", method: "Runtime.evaluate", params: { expression: expr, awaitPromise: true, returnByValue: true, userGesture: true } })).result?.value;
+        await inRefs("addEventListener('message', (e) => { document.title = 'recibido:' + e.data; }), true");
+        await inRefs("window.open('/login', 'entrar', 'width=480,height=560'), true");
+        let got = "";
+        for (let i = 0; i < 40 && got !== "recibido:sesion-ok"; i++) {
+          await sleep(150);
+          got = await inRefs("document.title");
+        }
+        if (got !== "recibido:sesion-ok") throw new Error("la emergente no llegó a window.opener: " + got);
+        const windows = async () => (await inv("plugin:window|get_all_windows", {})).filter((l) => l.startsWith("design-popup-"));
+        let left = await windows();
+        for (let i = 0; i < 20 && left.length; i++) await sleep(150), (left = await windows());
+        if (left.length) throw new Error("la emergente no se cerró: " + JSON.stringify(left));
+        if (!(await inv("design_url", { kind: "refs" })).endsWith("/")) throw new Error("la vista dejó su página al abrir la emergente");
+        // Sin tamaño (target=_blank): se abre en la misma vista.
+        await inRefs("window.open('/otra'), true");
+        await until("enlace en la misma vista", "document.querySelector(\".dz-url[aria-label='Dirección']\")?.value.endsWith('/otra')");
+        await page.eval("window.__TAURI_INTERNALS__.invoke('design_nav', { kind: 'refs', action: 'back' })");
+        await until("de vuelta en la página", "document.querySelector(\".dz-url[aria-label='Dirección']\")?.value.endsWith('/')");
+        // A Claude desde la tarjeta: nota, paleta y la captura adjunta.
+        await page.eval("(() => { const n = document.querySelector('.dz-ref .dz-note'); __e2e.type(n, 'Cabecera de color pleno'); n.dispatchEvent(new FocusEvent('blur')); return true; })()");
+        await page.eval("__e2e.click('A Claude', document.querySelector('.dz-ref')), true");
+        await until("borrador con la referencia", "(document.querySelector('.ag-compose textarea')?.value ?? '').includes('Usa esta referencia de diseño: Pedidos') && document.querySelector('.ag-compose textarea').value.includes('Paleta dominante: #f05a28') && document.querySelector('.ag-compose textarea').value.includes('Nota: Cabecera de color pleno')");
+        await page.eval("__e2e.type(document.querySelector('.ag-compose textarea'), ''), true");
+        await page.eval("[...document.querySelectorAll('.ag-compose-chip button')].forEach((b) => b.click()), true");
+        await page.eval("__e2e.click('Build'), true");
+        await until("de vuelta en Build", "!document.querySelector('.dz')");
+      } finally {
+        server.close();
+      }
     });
 
     await step("ajustes: shell y servicios del proyecto desde la interfaz", async () => {

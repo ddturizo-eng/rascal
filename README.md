@@ -17,7 +17,11 @@
 </p>
 
 <p align="center">
-  <img src="docs/brand/screenshot.png" alt="Rascal: tarea cerrada con su check y el intento integrado en main" width="860">
+  <img src="docs/brand/screenshot.webp" alt="Rascal en Build: Claude explica un módulo y crea una tarea en el panel Tareas; abajo, la terminal con el historial de Git" width="860">
+</p>
+
+<p align="center">
+  <img src="docs/brand/screenshot-review.webp" alt="Rascal en Review: diff del intento, check que pasó y sigue vigente, y el botón Aprobar y cerrar" width="860">
 </p>
 
 Rascal reúne en una ventana lo que hoy está repartido entre el editor, varias terminales, el agente y Git. Cada intento del agente trabaja en su propio worktree, las acciones sensibles pasan por tu aprobación y una tarea solo se cierra con evidencia: un check que pasó sobre exactamente los cambios que vas a aceptar.
@@ -38,14 +42,20 @@ Los agentes de código ya escriben buenos cambios. Lo difícil es todo lo demás
 
 | Área | Qué hace |
 |---|---|
-| **Agentes** | Claude Code (`claude -p`, stream-json) en el panel Sesión: turnos, aprobaciones, cancelación confirmada, conversación que se reanuda tras reiniciar y respuestas en Markdown. Uso de la cuenta (límites de 5 h y semanal, contexto). Codex (`codex app-server`) detrás del mismo contrato. |
+| **Agentes** | Claude Code (`claude -p`, stream-json) en el panel Sesión: turnos, aprobaciones, cancelación confirmada, conversación que se reanuda tras reiniciar y respuestas en Markdown. Modo de permisos, modelo y esfuerzo cambian en caliente desde el compositor. Uso de la cuenta (límites de 5 h y semanal, contexto). Codex (`codex app-server`) detrás del mismo contrato. |
+| **Tareas para el agente** | Rascal sirve a Claude herramientas MCP propias: listar y leer tareas, crearlas, editarlas, marcar su estado y preparar un intento. Al terminar una tarea y comprobar su criterio, Claude la pasa a «En revisión» con la evidencia, y desde Tareas se abre en Review. Claude las usa sin pedir permiso en cada llamada y lo que hace queda a la vista en la conversación y en el panel Tareas, que también se refresca a mano. |
+| **Conversación** | Se lee como el chat de Claude. Tras enviar, «Pensando…» con el tiempo hasta que llega algo, y la respuesta se escribe a ritmo constante a medida que llega. Las acciones seguidas del agente son una línea gris en lenguaje normal («Leyó captura.png, editó app.css, ejecutó un comando») con las líneas añadidas y quitadas; se despliega para ver cada comando, con botón para copiarlo. Mientras una acción corre, la línea dice qué hace y cuánto lleva. Las capturas e imágenes que lee el agente se ven en la conversación y se amplían con un clic. La lista de tareas del agente aparece como tarjeta con su avance. Cada turno que toca archivos termina con «Se modificaron N archivos» y «Ver cambios». Si el agente acaba con una pregunta, debajo hay respuestas rápidas que rellenan el compositor. Ancho de la columna y tamaño del texto ajustables. |
+| **Compositor** | Caja limpia con «+» para adjuntar y Enviar; debajo, una fila con la rama, el intento, MCP, permisos, modelo y esfuerzo. Escribir ya crea el intento desde la rama que elijas. Un pegado largo entra como adjunto con vista previa y se envía entero. Adjunta archivos del worktree o los cambios del intento. Mientras el agente trabaja, lo que escribes queda en cola. |
 | **Tareas** | Clave estable y criterio de aceptación. El estado se deriva de sus intentos y el roadmap se exporta a `docs/rascal-tasks.md` con detección de conflictos. |
 | **Intentos** | Worktree y rama por intento desde la base que elijas. Bloqueo en SQLite, reconciliación al arrancar, diff por archivo (unificado o lado a lado) y huella de revisión. |
+| **Revisión** | Panel propio en Review: archivos del intento con sus líneas añadidas y quitadas, marca de «visto» que se quita sola si el archivo cambia, y el diff al lado con el check y «Aprobar y cerrar» arriba. Cada línea del diff se comenta pulsando su número; «Pedir cambios» manda los comentarios al agente en un turno del mismo intento. La conversación queda como pestaña detrás. |
+| **Design** | Referencias y Preview lado a lado. Referencias abre cualquier sitio (Mobbin, Dribbble, Behance…) o busca desde la barra, con la sesión iniciada guardada y los inicios de sesión en ventana emergente (Google, GitHub…); captura o recorta con el ratón, saca la paleta dominante en HEX y OKLCH y guarda cada captura en el proyecto, ligada a la tarea y al intento, con su nota. Preview abre el servidor de desarrollo del proyecto en móvil, tablet, escritorio o al ancho del panel, con rejilla de 8 px o 12 columnas, esquema claro u oscuro y su consola de errores y avisos. «Enviar a Claude» lleva la captura, el viewport y los errores al compositor. Solo Windows por ahora. |
 | **Check y cierre** | Un comando por proyecto, validado y con límite de tiempo. Para cerrar se exige el último check, que haya pasado y que siga vigente. |
 | **Integración** | Commit de lo aprobado en la rama del intento y commit de merge en la rama actual del checkout principal, con un clic. |
 | **Terminales y servicios** | Terminales reales (ConPTY) con scrollback persistente. Servicios del proyecto (servidor de desarrollo, API) con logs y detención confirmada. |
 | **Proyectos** | Registro desde la app, con la raíz Git validada y sin duplicados. Shell y servicios configurables en Ajustes. |
-| **Escritorio** | Avisos cuando el agente pide aprobación o termina un turno. Abrir el proyecto o el intento en VS Code. Paneles acoplables por actividad (Build, Review, Design). |
+| **Escritorio** | Avisos cuando el agente pide aprobación o termina un turno. Abrir el proyecto o el intento en VS Code. Paneles acoplables por actividad (Build, Review, Design) y espacios guardados. Fondo Mica, degradado o imagen propia, con la transparencia de los paneles ajustable. |
+| **Accesibilidad** | La conversación es un registro que anuncia cada respuesta completa, no cada fragmento. Se respeta el movimiento reducido del sistema. Los menús se manejan con teclado y se cierran con Escape. |
 
 ## Requisitos
 
@@ -114,7 +124,7 @@ cargo clippy -p rascal-core
 pnpm e2e
 ```
 
-`pnpm e2e` arranca la app real con datos aislados y un Claude simulado, y la recorre por CDP: tarea, intento, aprobación, diff, check, cierre, integración, roadmap, avisos, ajustes y registro de proyectos. Con `--keep` guarda una captura por paso. Necesita libre el puerto 9334; si hay un `pnpm tauri dev` abierto, usa el 1421 y compila en `target/e2e`.
+`pnpm e2e` arranca la app real con datos aislados y un Claude simulado, y la recorre por CDP: tarea, intento, aprobación, diff, check, cierre, integración, roadmap, avisos, conversación, pegado largo, herramientas de tareas del agente, ajustes y registro de proyectos. Con `--keep` guarda una captura por paso. Necesita libre el puerto 9334; si hay un `pnpm tauri dev` abierto, usa el 1421 y compila en `target/e2e`.
 
 Las pruebas con agentes reales corren en repos descartables dentro de `%USERPROFILE%\.rascal-lab`:
 

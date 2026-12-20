@@ -1,9 +1,12 @@
 import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { AgentMarkdown } from "./Markdown";
 import { invoke } from "@tauri-apps/api/core";
-import { ArrowDown, Check, ChevronRight, Code, Layers, Copy, FileDiff, FilePen, GitBranch, Play, Plus, Power, ShieldAlert, SlidersHorizontal, Square, TerminalSquare, Wrench } from "lucide-react";
+import { ArrowDown, Check, Code, Copy, MoreHorizontal, FileDiff, FilePen, GitBranch, Play, Plus, Power, ShieldAlert, SlidersHorizontal, Square, TerminalSquare, Wrench } from "lucide-react";
 import { CLAUDE_DEFAULTS, setClaudeOptions, useCurrentProject, useProjectList, type ClaudeOptions } from "../projects";
 import { CheckBar } from "./CheckBar";
+import { useDismiss } from "../useDismiss";
+import { AgentText, ChangesCard, QuickReplies, Thinking, TodoCard, ToolLine } from "./Conversation";
+import { type FileChangeSummary, isTodo, isToolItem, quickReplies, turnChanges } from "./turns";
 import { TaskStrip } from "./TaskStrip";
 import { ReadingMenu, readingStyle, useReading } from "./Reading";
 import { AGENT_KEY, Composer, StartView, continuable, hasPasted, preferredAgent, taskRequest, useBranches, withAttachments, type Attachment } from "./Composer";
@@ -26,6 +29,9 @@ import {
 } from "./store";
 
 // CodeMirror solo se carga al abrir el primer diff.
+/** Contexto a partir del cual una tarea nueva se pide en una conversación nueva (tokens). */
+export const CLEAN_FROM = 60_000;
+
 const DiffViewer = lazy(() => import("./DiffViewer").then((m) => ({ default: m.DiffViewer })));
 
 function dotClass(s: AgentState | undefined) {
@@ -93,7 +99,7 @@ function CopyButton({ text, label }: { text: string; label: string }) {
 function ItemRowView({ item, root }: { item: Item; root?: string }) {
   if (item.kind === "user") return <div className="ag-msg from-user">{item.text.trim()}</div>;
   if (item.kind === "agent")
-    return <div className="ag-msg from-agent md">{item.text.trim() ? <AgentMarkdown text={item.text.trim()} /> : "…"}</div>;
+    return <AgentText item={item} render={(text) => <AgentMarkdown text={text} />} />;
   if (item.kind === "notice") return <div className="ag-notice">{item.text}</div>;
   const running = item.status === "inProgress";
   const failed =
@@ -141,61 +147,89 @@ const ItemRow = memo(
         a.item.exitCode === b.item.exitCode)),
 );
 
-const isTool = (i: Item) => i.kind === "command" || i.kind === "tool" || i.kind === "fileChange";
-const toolFailed = (i: Item) => ["failed", "declined", "unconfirmed"].includes(i.status) || (i.exitCode != null && i.exitCode !== 0);
+type Row =
+  | { kind: "item"; item: Item }
+  | { kind: "tools"; items: Item[] }
+  | { kind: "todos"; item: Item }
+  | { kind: "changes"; files: FileChangeSummary[]; key: string };
 
-/** A partir de cuántas acciones seguidas (sin texto entre ellas) se agrupan. */
-export const GROUP_MIN = 3;
-
-type Row = { kind: "item"; item: Item } | { kind: "group"; items: Item[] };
-
-/** Agrupa las rachas de acciones seguidas para que no empujen la respuesta fuera de la vista. */
-function rowsOf(items: Item[]): Row[] {
+/**
+ * Filas de la conversación: cada racha de acciones (aunque sea una) es una línea; la lista de
+ * tareas del agente se ve una vez, la última, donde la escribió; y cada turno que cambió
+ * archivos termina con su tarjeta de cambios (el último, solo cuando ha terminado).
+ */
+function rowsOf(items: Item[], finished: boolean): Row[] {
   const out: Row[] = [];
+  const lastTodo = [...items].reverse().find((i) => isTodo(i) && i.todos?.length)?.id;
   let run: Item[] = [];
+  let turn: Item[] = [];
   const flush = () => {
-    if (run.length >= GROUP_MIN) out.push({ kind: "group", items: run });
-    else for (const item of run) out.push({ kind: "item", item });
+    if (run.length) out.push({ kind: "tools", items: run });
     run = [];
   };
+  const endTurn = () => {
+    const files = turnChanges(turn);
+    if (files.length) out.push({ kind: "changes", files, key: `c:${turn[0].id}` });
+    turn = [];
+  };
   for (const i of items) {
-    if (isTool(i)) run.push(i);
+    if (isTodo(i)) {
+      if (i.id === lastTodo) {
+        flush();
+        out.push({ kind: "todos", item: i });
+      }
+      continue;
+    }
+    if (i.kind === "user") {
+      flush();
+      endTurn();
+    }
+    turn.push(i);
+    if (isToolItem(i)) run.push(i);
     else {
       flush();
       out.push({ kind: "item", item: i });
     }
   }
   flush();
+  if (finished) endTurn();
   return out;
 }
 
-/**
- * Racha de acciones en una fila plegable: «N acciones», cuántas fallaron (siempre a la vista,
- * en rojo) y la última. Abierta mientras alguna está en curso.
- */
-function ToolGroup({ items, root }: { items: Item[]; root?: string }) {
-  const running = items.some((i) => i.status === "inProgress");
-  const failed = items.filter(toolFailed).length;
-  const last = items[items.length - 1];
-  const lastText = last.kind === "fileChange" ? relative(last.text.split("\n")[0], root) : (last.command ?? "");
+type MoreItem = { label: string; hint: string; icon: React.ReactNode; run: () => void } | null;
+
+/** «⋯» de la cabecera, como en Claude: lo que se usa de vez en cuando. */
+function MoreMenu({ items }: { items: MoreItem[] }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  useDismiss(open, () => setOpen(false), ref);
+  const list = items.filter((i): i is NonNullable<MoreItem> => !!i);
+  if (!list.length) return null;
   return (
-    <details className={`ag-tool-group ${failed ? "bad" : ""}`} open={running}>
-      <summary>
-        <ChevronRight size={13} className="ag-group-chev" />
-        <Layers size={13} />
-        <span className="ag-group-count">{items.length} acciones</span>
-        {failed > 0 && <span className="ag-group-failed">· {failed === 1 ? "1 falló" : `${failed} fallaron`}</span>}
-        {running && <span className="ag-tool-state">· en curso</span>}
-        <code className="ag-group-last" title={lastText}>
-          {lastText}
-        </code>
-      </summary>
-      <div className="ag-group-items">
-        {items.map((i) => (
-          <ItemRow key={i.id} item={i} root={root} />
-        ))}
-      </div>
-    </details>
+    <div className="menu-wrap" ref={ref}>
+      <button className={`tb-btn icon ${open ? "on" : ""}`} aria-label="Más opciones" title="Más opciones" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
+        <MoreHorizontal size={14} />
+      </button>
+      {open && (
+        <div className="menu ag-more" role="menu">
+          {list.map((i) => (
+            <button
+              key={i.label}
+              role="menuitem"
+              aria-label={i.label}
+              title={i.hint}
+              onClick={() => {
+                setOpen(false);
+                i.run();
+              }}
+            >
+              {i.icon}
+              <span>{i.label}</span>
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -369,6 +403,15 @@ function ClaudeSettingsForm({
       >
         <option value="isolated">Configuración aislada</option>
         <option value="user">Con mi configuración (plugins, hooks, skills)</option>
+      </select>
+      <select
+        value={opts.allTools ? "all" : "lean"}
+        onChange={(e) => setOpts({ ...opts, allTools: e.target.value === "all" })}
+        aria-label="Herramientas de Claude Code"
+        title="Cada definición de herramienta viaja en cada llamada al modelo. Las esenciales (shell, archivos, búsqueda, tareas, web, plan) son unos 14k tokens; todas, unos 35k. Las herramientas de Rascal siguen en ambos casos."
+      >
+        <option value="lean">Herramientas esenciales (menos tokens)</option>
+        <option value="all">Todas las herramientas (subagentes, notebooks…)</option>
       </select>
       <span className="ag-settings-hint">{error ?? (sessionOpen ? "Vale desde la próxima sesión." : "Vale al abrir la sesión.")}</span>
       <button type="submit" className="tb-btn primary">
@@ -622,6 +665,17 @@ export function AgentPanel() {
 
   const open = isOpen(state);
   const running = state?.state === "running";
+  // Respuestas rápidas a la pregunta con la que acaba el último mensaje del agente, con la sesión
+  // lista y nada pendiente. Se descartan por mensaje.
+  const [dismissed, setDismissed] = useState<string | null>(null);
+  // Tras enviar, hasta que algo se mueva (texto que crece, una acción en curso o una aprobación):
+  // «Pensando…» con el tiempo desde la petición.
+  const lastUser = [...items].reverse().find((i) => i.kind === "user");
+  const thinking = running && !approvals.length && !items.some((i) => i.status === "inProgress");
+  const lastItem = items[items.length - 1];
+  const lastAgent = lastItem?.kind === "agent" ? lastItem : undefined;
+  const replies =
+    lastAgent && state?.state === "idle" && !approvals.length && pending === undefined && dismissed !== lastAgent.id && !draft.trim() ? quickReplies(lastAgent.text) : [];
   const canStart = !open && state?.state !== "starting" && state?.state !== "stopping";
 
   // Modo «intento nuevo»: pedido por el usuario o porque no hay un intento que seguir.
@@ -656,6 +710,20 @@ export function AgentPanel() {
     inputRef.current?.focus();
   };
 
+  // Design → «Enviar a Claude»: el texto se añade al borrador y las capturas se adjuntan.
+  const composeAsk = useAgents((s) => (project ? s.composeAsk[project] : undefined));
+  useEffect(() => {
+    if (!project || !composeAsk) return;
+    const ask = useAgents.getState().takeCompose(project);
+    if (!ask) return;
+    setDraft((d) => (d.trim() ? `${d.trim()}\n\n${ask.text}` : ask.text));
+    setAttachments((have) => [
+      ...have,
+      ...ask.files.filter((f) => !have.some((a) => a.kind === "file" && a.path === f)).map((path) => ({ kind: "file" as const, path })),
+    ]);
+    requestAnimationFrame(() => inputRef.current?.focus());
+  }, [project, composeAsk?.at]);
+
   // Tareas → Empezar: la petición se propone aquí. Con una sesión abierta (o un intento que
   // sigue), en ese intento; si no, en un intento nuevo de la tarea.
   const taskAsk = useAgents((s) => (project ? s.taskAsk[project] : undefined));
@@ -665,10 +733,16 @@ export function AgentPanel() {
     if (!ask) return;
     const here = !ask.fresh && (open || (!fresh && continuable(attempt)));
     if (!here) useAgents.getState().setFresh(project, true);
+    // Una tarea nueva en una conversación ya cargada: por defecto, contexto limpio.
+    const ctx = session?.lastTurn?.contextTokens ?? 0;
+    setCleanContext(here && open && ctx >= CLEAN_FROM ? { on: true, tokens: ctx } : null);
     setTask(here && attempt?.task ? null : ask.task.key);
     setDraft((d) => (d.trim() ? `${d.trim()}\n\n${taskRequest(ask.task)}` : taskRequest(ask.task)));
     requestAnimationFrame(() => inputRef.current?.focus());
   }, [project, taskAsk?.at]);
+
+  // Contexto limpio para una tarea pedida en una sesión que ya relee mucho contexto.
+  const [cleanContext, setCleanContext] = useState<{ on: boolean; tokens: number } | null>(null);
 
   const submit = async () => {
     if (!project || (!draft.trim() && !hasPasted(attachments)) || problem) return;
@@ -692,7 +766,8 @@ export function AgentPanel() {
       return;
     }
     setAttachments([]);
-    const opts = { base, task: task ?? undefined, agent: agentKind };
+    const opts = { base, task: task ?? undefined, agent: agentKind, newThread: !newMode && !!cleanContext?.on };
+    setCleanContext(null);
     if (newMode) {
       try {
         localStorage.setItem(AGENT_KEY, agentKind);
@@ -775,16 +850,6 @@ export function AgentPanel() {
         )}
         </div>
         <div className="ag-head-actions">
-        {attempt && showAttempt && attempt.state !== "failed" && attempt.state !== "creating" && (
-          <button
-            className="tb-btn icon"
-            onClick={() => project && void useAgents.getState().openEditor(project, attempt.id)}
-            aria-label="Abrir el intento en VS Code"
-            title={`Abrir el worktree del intento en VS Code: ${attempt.worktree}`}
-          >
-            <Code size={14} />
-          </button>
-        )}
         {attempt && showAttempt && (
           <button
             className={`tb-btn ${review ? "on" : ""}`}
@@ -801,15 +866,17 @@ export function AgentPanel() {
           </button>
         )}
         <ReadingMenu />
-        <button
-          className={`tb-btn icon ${settings ? "on" : ""}`}
-          disabled={!project}
-          title="Opciones de Claude Code en este proyecto"
-          aria-label="Opciones de Claude Code"
-          onClick={() => setSettings((v) => !v)}
-        >
-          <SlidersHorizontal size={13} />
-        </button>
+        <MoreMenu
+          items={[
+            attempt && showAttempt && attempt.state !== "failed" && attempt.state !== "creating"
+              ? { label: "Abrir el intento en VS Code", hint: attempt.worktree, icon: <Code size={13} />, run: () => project && void useAgents.getState().openEditor(project, attempt.id) }
+              : null,
+            canStart && attempt && attempt.state !== "closed" && !newMode && session?.canResume && state?.state !== "blocked"
+              ? { label: "Nueva conversación", hint: "Mismo worktree, sin el contexto anterior", icon: <Plus size={13} />, run: () => project && void start(project, "newThread") }
+              : null,
+            project ? { label: "Opciones de Claude Code", hint: "Permisos, modelo y herramientas en este proyecto", icon: <SlidersHorizontal size={13} />, run: () => setSettings((v) => !v) } : null,
+          ]}
+        />
         {canStart ? (
           <>
             <button
@@ -820,16 +887,6 @@ export function AgentPanel() {
             >
               <GitBranch size={12} /> Nuevo intento
             </button>
-            {attempt && attempt.state !== "closed" && !newMode && session?.canResume && state?.state !== "blocked" && (
-              <button
-                className="tb-btn icon"
-                aria-label="Nueva conversación"
-                title="Nueva conversación: mismo worktree, sin el contexto anterior"
-                onClick={() => project && void start(project, "newThread")}
-              >
-                <Plus size={13} />
-              </button>
-            )}
             {attempt && attempt.state !== "closed" && !newMode && (
               <button className="tb-btn" disabled={!project || attempt.state === "checking"} onClick={() => project && void start(project, session?.canResume ? "resume" : "newThread")}>
                 <Play size={12} /> {state?.state === "blocked" ? "Reintentar" : session?.canResume ? "Reanudar" : "Abrir sesión"}
@@ -911,13 +968,37 @@ export function AgentPanel() {
           />
         )}
         {showAttempt &&
-          rowsOf(items).map((r) =>
+          rowsOf(items, !running).map((r) =>
             r.kind === "item" ? (
               <ItemRow key={r.item.id} item={r.item} root={attempt?.worktree} />
+            ) : r.kind === "tools" ? (
+              <ToolLine key={`g:${r.items[0].id}`} items={r.items}>
+                {r.items.map((i) => (
+                  <ItemRow key={i.id} item={i} root={attempt?.worktree} />
+                ))}
+              </ToolLine>
+            ) : r.kind === "todos" ? (
+              <TodoCard key={r.item.id} todos={r.item.todos ?? []} />
             ) : (
-              <ToolGroup key={`g:${r.items[0].id}`} items={r.items} root={attempt?.worktree} />
+              <ChangesCard
+                key={r.key}
+                files={r.files}
+                onReview={attempt && !review ? () => void toggleReview() : null}
+                onOpenFile={attempt ? (p) => setDiffPath(relative(p, attempt.worktree)) : null}
+              />
             ),
           )}
+        {showAttempt && thinking && <Thinking since={lastUser} />}
+        {showAttempt && replies.length > 0 && (
+          <QuickReplies
+            options={replies}
+            onPick={(t) => {
+              setDraft(t);
+              requestAnimationFrame(() => inputRef.current?.focus());
+            }}
+            onDismiss={() => setDismissed(lastAgent?.id ?? null)}
+          />
+        )}
         {pending !== undefined && (
           <>
             <div className="ag-msg from-user pending">{pending.trim()}</div>
@@ -930,7 +1011,7 @@ export function AgentPanel() {
         {state?.state === "failed" && <div className="ag-notice bad">{state.error}</div>}
       </div>
         {away && (
-          <button type="button" className={`ag-jump ${unseen ? "unseen" : ""}`} onClick={toEnd} title="Ir al final de la conversación">
+          <button type="button" className={`ag-jump ${unseen ? "unseen" : ""}`} onClick={toEnd} title="Ir al final de la conversación" aria-label={unseen ? "Contenido nuevo: ir al final" : "Ir al final"}>
             <ArrowDown size={13} />
             {unseen ? "Contenido nuevo" : "Ir al final"}
           </button>
@@ -950,6 +1031,8 @@ export function AgentPanel() {
         setDraft={setDraft}
         task={task}
         clearTask={() => setTask(null)}
+        cleanContext={cleanContext}
+        toggleCleanContext={() => setCleanContext((c) => c && { ...c, on: !c.on })}
         base={base}
         setBase={setBase}
         branches={branches}

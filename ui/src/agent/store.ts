@@ -37,6 +37,24 @@ export interface Item {
   text: string;
   command?: string;
   exitCode?: number;
+  /** Herramienta de Claude que lo produjo (`Read`, `Edit`, `TodoWrite`, `mcp__…`). */
+  tool?: string;
+  /** Archivo que lee o cambia. */
+  path?: string;
+  added?: number;
+  removed?: number;
+  /** Imágenes del resultado, ya guardadas en disco por la app. */
+  images?: { mediaType: string; path: string }[];
+  /** Lo que la herramienta dice que hace (`description` de Bash). */
+  title?: string;
+  /** Lista de tareas del agente (`TodoWrite`). */
+  todos?: AgentTodo[];
+}
+
+export interface AgentTodo {
+  content: string;
+  status: "pending" | "in_progress" | "completed";
+  activeForm?: string;
 }
 
 export interface Approval {
@@ -52,6 +70,13 @@ export interface Approval {
 }
 
 /** Espejo de `rascal_core::attempt::Attempt`. */
+/** Borrador propuesto al compositor desde otro panel. */
+export interface ComposeAsk {
+  text: string;
+  files: string[];
+  at: number;
+}
+
 export interface Attempt {
   id: number;
   project: string;
@@ -144,6 +169,12 @@ export interface NewAttemptOptions {
   base?: string;
   task?: string;
   agent: AgentKind;
+  /**
+   * Seguir en el intento pero con una conversación nueva: se cierra la sesión abierta y se abre
+   * otra sin el contexto anterior (cada llamada al modelo relee todo el contexto: una tarea
+   * nueva no necesita el de las anteriores).
+   */
+  newThread?: boolean;
 }
 
 interface AgentsState {
@@ -162,6 +193,14 @@ interface AgentsState {
   taskAsk: Record<string, TaskAsk | undefined>;
   askTask: (project: string, task: TaskAsk["task"], fresh: boolean) => void;
   takeTaskAsk: (project: string) => TaskAsk | undefined;
+  /**
+   * Borrador que otro panel propone al compositor (Design → «Enviar a Claude»): texto que se
+   * añade a lo escrito y archivos que se adjuntan. El panel Sesión lo recoge al montarse o al
+   * cambiar.
+   */
+  composeAsk: Record<string, ComposeAsk | undefined>;
+  askCompose: (project: string, text: string, files: string[]) => void;
+  takeCompose: (project: string) => ComposeAsk | undefined;
   /**
    * Envía `text` al agente y hace lo necesario antes: crear el intento (modo nuevo, o si no hay
    * uno que se pueda seguir) o abrir la sesión del intento mostrado. Devuelve `false` si no se
@@ -240,7 +279,37 @@ export const useAgents = create<AgentsState>((set, get) => {
       if (ask) set((st) => ({ taskAsk: { ...st.taskAsk, [project]: undefined } }));
       return ask;
     },
+    composeAsk: {},
+    askCompose: (project, text, files) => set((st) => ({ composeAsk: { ...st.composeAsk, [project]: { text, files, at: Date.now() } } })),
+    takeCompose: (project) => {
+      const ask = get().composeAsk[project];
+      if (ask) set((st) => ({ composeAsk: { ...st.composeAsk, [project]: undefined } }));
+      return ask;
+    },
     ask: async (project, text, opts) => {
+      if (opts.newThread && get().sessions[project]?.state.state === "idle") {
+        await run(project, () => invoke("agent_stop", { project }));
+        // Espera a que la sesión se cierre (sin colgarse si no llega).
+        await new Promise<void>((resolve) => {
+          const closed = () => {
+            const s = get().sessions[project]?.state.state;
+            return s !== "idle" && s !== "running" && s !== "stopping";
+          };
+          if (closed()) return resolve();
+          const timer = setTimeout(() => (unsub(), resolve()), 15_000);
+          const unsub = useAgents.subscribe(() => {
+            if (closed()) {
+              clearTimeout(timer);
+              unsub();
+              resolve();
+            }
+          });
+        });
+        const view = get().sessions[project];
+        if (!view || isOpen(view.state)) return false;
+        set((s) => ({ pending: { ...s.pending, [project]: text } }));
+        return run(project, () => invoke("agent_start", { project, mode: "newThread", attempt: null, agent: null, task: null, base: null }));
+      }
       const st = get();
       const view = st.sessions[project];
       if (view?.state.state === "idle") return run(project, () => invoke("agent_send", { project, text }));

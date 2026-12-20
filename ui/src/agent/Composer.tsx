@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { AlertTriangle, ClipboardPaste, CornerDownLeft, FileText, FolderGit2, GitBranchPlus, GitCompare, ListChecks, ListOrdered, Paperclip, Plug, SendHorizontal, Sparkles, X } from "lucide-react";
+import { AlertTriangle, ClipboardPaste, CornerDownLeft, FileText, FolderGit2, GitBranchPlus, GitCompare, ListChecks, ListOrdered, Plug, Plus, SendHorizontal, Sparkles, X } from "lucide-react";
 import { AGENT_LABEL, type AgentKind, type Attempt, type SessionView } from "./store";
 import { isLongPaste, lineCount, normalizePaste, pastedBlock, previewLines } from "./paste";
 import { useDismiss } from "../useDismiss";
@@ -160,7 +160,7 @@ function AttachMenu({ onFiles, onChanges, canChanges }: { onFiles: () => void; o
   return (
     <div className="pk" ref={ref}>
       <button type="button" className="pk-btn icon" aria-label="Adjuntar contexto" aria-expanded={open} title="Adjuntar archivos o los cambios del intento" onClick={() => setOpen((v) => !v)}>
-        <Paperclip size={13} />
+        <Plus size={15} />
       </button>
       {open && (
         <div className="pk-menu left" role="menu" aria-label="Adjuntar contexto">
@@ -216,6 +216,8 @@ export function Composer({
   setDraft,
   task,
   clearTask,
+  cleanContext,
+  toggleCleanContext,
   base,
   setBase,
   branches,
@@ -242,6 +244,9 @@ export function Composer({
   setDraft: (s: string) => void;
   task: string | null;
   clearTask: () => void;
+  /** Tarea pedida en una conversación ya cargada: enviarla con contexto limpio (activable). */
+  cleanContext: { on: boolean; tokens: number } | null;
+  toggleCleanContext: () => void;
   base: string;
   setBase: (s: string) => void;
   branches: string[];
@@ -279,9 +284,9 @@ export function Composer({
         : checking
           ? "Hay un check en curso en este intento"
           : newMode
-            ? `Describe qué quieres hacer. Enter envía a ${target} en una rama nueva (Mayús+Enter salta de línea)`
+            ? `Describe qué quieres hacer: ${target} trabaja en una rama nueva`
             : state === "idle"
-              ? `Pide algo a ${label} (Enter envía, Mayús+Enter salta de línea)`
+              ? `Escribe a ${label}…`
               : `Escribe para seguir con ${label} en este intento: la sesión se abre al enviar`;
   const options = base && !branches.includes(base) ? [base, ...branches] : branches;
   const blocked = !!problem;
@@ -380,6 +385,7 @@ export function Composer({
           rows={1}
           aria-label="Petición al agente"
           aria-keyshortcuts="Enter Shift+Enter"
+          title="Enter envía · Mayús+Enter salto de línea · Alt+P permisos · Alt+M modelo · Alt+E esfuerzo"
           onChange={(e) => setDraft(e.target.value)}
           onPaste={(e) => {
             const raw = e.clipboardData.getData("text/plain");
@@ -394,6 +400,20 @@ export function Composer({
             }
           }}
         />
+      <div className="ag-box-actions">
+        <AttachMenu onFiles={onAttachFiles} onChanges={() => !attachments.some((a) => a.kind === "changes") && setAttachments([...attachments, { kind: "changes" }])} canChanges={!newMode && !!attempt} />
+        <span className="spacer" />
+        <button
+          className="tb-btn icon primary ag-send"
+          title={blocked ? problem! : running ? "Dejar en cola (Enter)" : "Enviar (Enter)"}
+          aria-label={running ? "Dejar en cola" : "Enviar"}
+          disabled={disabled || blocked || !sendable}
+          onClick={onSend}
+        >
+          {running ? <ListOrdered size={14} /> : <SendHorizontal size={14} />}
+        </button>
+      </div>
+      </div>
       <div className="ag-compose-bar">
         {newMode ? (
           <>
@@ -455,10 +475,25 @@ export function Composer({
                   </button>
                 </span>
               )}
+              {cleanContext && (
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={cleanContext.on}
+                  className={`ag-compose-chip ag-clean ${cleanContext.on ? "on" : ""}`}
+                  onClick={toggleCleanContext}
+                  title={
+                    cleanContext.on
+                      ? `Se envía en una conversación nueva del mismo intento: la actual lleva ${Math.round(cleanContext.tokens / 1000)}k tokens de contexto y cada paso del agente los vuelve a leer. Pulsa para seguir en la misma.`
+                      : "Se envía en la conversación actual, con todo su contexto. Pulsa para empezar una nueva."
+                  }
+                >
+                  <Sparkles size={11} /> {cleanContext.on ? "Contexto nuevo" : `Mismo contexto · ${Math.round(cleanContext.tokens / 1000)}k`}
+                </button>
+              )}
             </>
           )
         )}
-        <AttachMenu onFiles={onAttachFiles} onChanges={() => !attachments.some((a) => a.kind === "changes") && setAttachments([...attachments, { kind: "changes" }])} canChanges={!newMode && !!attempt} />
         {(newMode ? agent : attempt?.agent) === "claude" ? (
           <span className="ag-mcp" title="Claude tiene las herramientas de tareas de Rascal (ver, crear, editar, cambiar estado, preparar intentos). Ningún otro servidor MCP: ni los tuyos ni los de plugins (--strict-mcp-config)">
             <Plug size={11} /> MCP: Rascal
@@ -470,18 +505,7 @@ export function Composer({
         )}
         <span className="spacer" />
         {controls}
-        <button
-          className="tb-btn icon primary ag-send"
-          title={blocked ? problem! : running ? "Dejar en cola (Enter)" : "Enviar (Enter)"}
-          aria-label={running ? "Dejar en cola" : "Enviar"}
-          disabled={disabled || blocked || !sendable}
-          onClick={onSend}
-        >
-          {running ? <ListOrdered size={14} /> : <SendHorizontal size={14} />}
-        </button>
       </div>
-      </div>
-      <div className="ag-compose-hint">Enter envía · Mayús+Enter salto de línea · Alt+P permisos · Alt+M modelo · Alt+E esfuerzo</div>
     </div>
   );
 }
