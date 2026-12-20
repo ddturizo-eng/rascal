@@ -950,3 +950,6 @@ html:not([data-bg="mica"]) .titlebar .status { display: none; }
 .ag-msg.from-agent.live > :last-child::after { content: ""; display: inline-block; width: 0.5em; height: 1em; margin-left: 2px; vertical-align: -0.15em; border-radius: 2px; background: var(--s-text-tertiary); animation: ag-caret 1s steps(2) infinite; }
 @keyframes ag-caret { 50% { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .ag-msg.from-agent.live > :last-child::after { animation: none; } }
+.ag-compose-chip.ag-clean { padding: 1px 8px; border: 0; gap: 5px; font: inherit; cursor: pointer; }
+.ag-compose-chip.ag-clean.on { background: color-mix(in srgb, var(--s-success) 18%, transparent); color: var(--s-text-primary); }
+.ag-compose-chip.ag-clean:focus-visible { outline: none; box-shadow: var(--s-focus-ring); }

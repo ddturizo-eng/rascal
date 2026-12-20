@@ -162,11 +162,13 @@ async function captureTurn() {
     ev({ type: "content_block_delta", index: 0, delta: { type: "text_delta", text: piece } });
     await new Promise((r) => setTimeout(r, 60));
   }
-  ev({ type: "content_block_stop", index: 0 });
+  // Como la CLI real: el mensaje completo llega antes del cierre del bloque.
   send({ type: "assistant", message: { id: `mt2${turn}`, content: [{ type: "text", text: final }] } });
+  ev({ type: "content_block_stop", index: 0 });
   result("Listo.");
 }
 
+let bigContext = false;
 const result = (text, isError = false) =>
   send({
     type: "result",
@@ -176,7 +178,7 @@ const result = (text, isError = false) =>
     session_id: session,
     total_cost_usd: 0.0012,
     duration_ms: 42,
-    usage: { input_tokens: 10, cache_read_input_tokens: 1000, cache_creation_input_tokens: 0, output_tokens: 20 },
+    usage: { input_tokens: 10, cache_read_input_tokens: bigContext ? 90000 : 1000, cache_creation_input_tokens: 0, output_tokens: 20 },
     modelUsage: { "fake-model": { contextWindow: 200000 } },
     permission_denials: [],
   });
@@ -219,6 +221,13 @@ rl.on("line", (line) => {
     send({ type: "system", subtype: "init", session_id: session, tools: ["Write", ...mcpTools.map((t) => `mcp__rascal__${t}`)], permissionMode: "default" });
     if (String(m.message?.content).trim() === "/largo") {
       void longTurn();
+      return;
+    }
+    // `/grande`: un turno tras el que la conversación lleva 90k tokens de contexto.
+    if (String(m.message?.content).trim() === "/grande") {
+      bigContext = true;
+      send({ type: "assistant", message: { id: `msgbig${turn}`, content: [{ type: "text", text: "Contexto cargado." }] } });
+      result("Contexto cargado.");
       return;
     }
     if (String(m.message?.content).trim() === "/revision") {

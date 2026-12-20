@@ -845,6 +845,38 @@ async function main() {
       await page.eval("[...document.querySelectorAll('.nav .row')].find((e) => e.querySelector('.nav-label')?.textContent === 'Sesión').click(), true");
     });
 
+    await step("tarea nueva en una conversación cargada: se envía con contexto limpio en el mismo intento", async () => {
+      await page.eval("__e2e.type(document.querySelector('.ag-compose textarea'), '/grande'), true");
+      await sleep(100);
+      await page.eval("__e2e.click('Enviar'), true");
+      await until("conversación cargada", "__e2e.state() === 'Lista' && __e2e.rows().some((r) => r.includes('Contexto cargado.'))");
+      const attemptBefore = await page.eval("document.querySelector('.ag-branch-pill code')?.textContent");
+      const t = await page.eval("window.__TAURI_INTERNALS__.invoke('task_create', { project: 'e2e', title: 'Revisar el README', acceptance: 'el README enlaza la guía' }).then((b) => b.tasks.find((t) => t.title === 'Revisar el README'))");
+      await page.eval("[...document.querySelectorAll('.nav .row')].find((e) => e.querySelector('.nav-label')?.textContent === 'Tareas').click(), true");
+      await page.eval("__e2e.click('Refrescar tareas'), true");
+      const item = `document.querySelector('.tk-item[data-key="${t.key}"]')`;
+      await until("tarea en el panel", `!!${item}`);
+      await page.eval(`${item}.querySelector('.tk-row').click(), true`);
+      await until("pedir en la sesión", `!!__e2e.btn('Pedir en la sesión', ${item})`);
+      await page.eval(`__e2e.click('Pedir en la sesión', ${item}), true`);
+      await until("chip de contexto nuevo", "document.querySelector('.ag-clean')?.getAttribute('aria-checked') === 'true' && document.querySelector('.ag-clean').textContent.includes('Contexto nuevo')");
+      if (KEEP) await page.shot(join(tmp, "contexto-nuevo.png"));
+      // Se puede desactivar y volver a activar.
+      await page.eval("document.querySelector('.ag-clean').click(), true");
+      await until("mismo contexto", "document.querySelector('.ag-clean').textContent.includes('Mismo contexto · 90k')");
+      await page.eval("document.querySelector('.ag-clean').click(), true");
+      await page.eval("__e2e.click('Enviar'), true");
+      // Conversación nueva en el mismo intento: lo anterior ya no está y la petición sí.
+      await until("conversación nueva con la tarea", `!__e2e.rows().some((r) => r.includes('Contexto cargado.')) && __e2e.rows().some((r) => r.includes('Trabaja en la tarea ${t.key}'))`, 30_000);
+      // El turno del simulado pide escribir un archivo: se rechaza y termina.
+      await until("aprobación del turno", "!!__e2e.btn('Rechazar y terminar el turno')");
+      await page.eval("__e2e.click('Rechazar y terminar el turno'), true");
+      await until("turno terminado", "__e2e.state() === 'Lista'");
+      const attemptAfter = await page.eval("document.querySelector('.ag-branch-pill code')?.textContent");
+      if (attemptAfter !== attemptBefore) throw new Error(`cambió de intento: ${attemptBefore} → ${attemptAfter}`);
+      if (await page.eval("!!document.querySelector('.ag-clean')")) throw new Error("el chip sigue a la vista");
+    });
+
     await step("navegación en su ancho mínimo: la pestaña se ve entera", async () => {
       // Antes (mínimo de 180 px) dockview mandaba la pestaña al desplegable: «Proye ⌄ 1» (P2-I).
       const sashes = "[...document.querySelectorAll('.dv-horizontal > .dv-sash-container > .dv-sash.dv-enabled')]";

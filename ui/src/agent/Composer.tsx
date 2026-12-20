@@ -216,6 +216,8 @@ export function Composer({
   setDraft,
   task,
   clearTask,
+  cleanContext,
+  toggleCleanContext,
   base,
   setBase,
   branches,
@@ -242,6 +244,9 @@ export function Composer({
   setDraft: (s: string) => void;
   task: string | null;
   clearTask: () => void;
+  /** Tarea pedida en una conversación ya cargada: enviarla con contexto limpio (activable). */
+  cleanContext: { on: boolean; tokens: number } | null;
+  toggleCleanContext: () => void;
   base: string;
   setBase: (s: string) => void;
   branches: string[];
@@ -469,6 +474,22 @@ export function Composer({
                     <X size={11} />
                   </button>
                 </span>
+              )}
+              {cleanContext && (
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={cleanContext.on}
+                  className={`ag-compose-chip ag-clean ${cleanContext.on ? "on" : ""}`}
+                  onClick={toggleCleanContext}
+                  title={
+                    cleanContext.on
+                      ? `Se envía en una conversación nueva del mismo intento: la actual lleva ${Math.round(cleanContext.tokens / 1000)}k tokens de contexto y cada paso del agente los vuelve a leer. Pulsa para seguir en la misma.`
+                      : "Se envía en la conversación actual, con todo su contexto. Pulsa para empezar una nueva."
+                  }
+                >
+                  <Sparkles size={11} /> {cleanContext.on ? "Contexto nuevo" : `Mismo contexto · ${Math.round(cleanContext.tokens / 1000)}k`}
+                </button>
               )}
             </>
           )

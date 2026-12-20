@@ -1229,12 +1229,25 @@ impl TextStream {
     }
 
     /// El mensaje completo: sus textos toman el id de los bloques que llegaron a trozos.
+    ///
+    /// La CLI real puede mandar el mensaje completo **antes** del `content_block_stop` de su
+    /// bloque, así que se busca primero entre los cerrados y después entre los abiertos (por
+    /// índice); el abierto que se reclama se retira, y su `content_block_stop` ya no emite nada.
+    /// Si el id del mensaje no casa, vale el texto: el parcial es el principio del completo.
     pub fn claim(&mut self, message: &Value, items: &mut [AgentItem]) {
-        let Some(msg) = message.pointer("/message/id").and_then(Value::as_str) else { return };
+        let msg = message.pointer("/message/id").and_then(Value::as_str).unwrap_or_default();
+        let same = self.msg.as_deref() == Some(msg);
         for item in items.iter_mut().filter(|i| i.kind == "agent") {
-            match self.done.front() {
-                Some((m, _, _)) if m == msg => item.id = self.done.pop_front().expect("comprobado").1,
-                _ => break,
+            let full = item.text.trim();
+            let fits = |text: &str| !text.trim().is_empty() && full.starts_with(text.trim());
+            if let Some(pos) = self.done.iter().position(|(m, _, t)| m == msg || fits(t)) {
+                item.id = self.done.remove(pos).expect("posición válida").1;
+                continue;
+            }
+            let mut open: Vec<_> = self.open.iter().filter(|(_, (_, t, _))| same || fits(t)).map(|(i, _)| *i).collect();
+            open.sort_unstable();
+            if let Some(index) = open.first() {
+                item.id = self.open.remove(index).expect("índice abierto").0;
             }
         }
     }
@@ -1387,6 +1400,17 @@ mod tests {
         st.event(&ev(json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "text_delta", "text": "Empie" } })), t0);
         let left = st.finish();
         assert_eq!((left.len(), left[0].status.as_str(), left[0].text.as_str()), (1, "completed", "Empie"));
+        // Como la CLI real: el mensaje completo llega antes del cierre del bloque. Se queda con el
+        // id del parcial y el cierre posterior no emite otro elemento (no hay duplicado).
+        st.event(&ev(json!({ "type": "message_start", "message": { "id": "msg_11" } })), t0);
+        st.event(&ev(json!({ "type": "content_block_start", "index": 2, "content_block": { "type": "text" } })), t0);
+        st.event(&ev(json!({ "type": "content_block_delta", "index": 2, "delta": { "type": "text_delta", "text": "Paso lint" } })), t0);
+        let full = json!({ "message": { "id": "msg_11", "content": [{ "type": "text", "text": "Paso lint y tests:" }] } });
+        let mut items = claude_assistant(&full);
+        st.claim(&full, &mut items);
+        assert_eq!(items[0].id, "msg_11-s2");
+        assert!(st.event(&ev(json!({ "type": "content_block_stop", "index": 2 })), t0).is_none());
+        assert!(st.finish().is_empty());
     }
 
     #[test]

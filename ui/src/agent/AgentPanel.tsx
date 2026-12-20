@@ -29,6 +29,9 @@ import {
 } from "./store";
 
 // CodeMirror solo se carga al abrir el primer diff.
+/** Contexto a partir del cual una tarea nueva se pide en una conversación nueva (tokens). */
+export const CLEAN_FROM = 60_000;
+
 const DiffViewer = lazy(() => import("./DiffViewer").then((m) => ({ default: m.DiffViewer })));
 
 function dotClass(s: AgentState | undefined) {
@@ -721,10 +724,16 @@ export function AgentPanel() {
     if (!ask) return;
     const here = !ask.fresh && (open || (!fresh && continuable(attempt)));
     if (!here) useAgents.getState().setFresh(project, true);
+    // Una tarea nueva en una conversación ya cargada: por defecto, contexto limpio.
+    const ctx = session?.lastTurn?.contextTokens ?? 0;
+    setCleanContext(here && open && ctx >= CLEAN_FROM ? { on: true, tokens: ctx } : null);
     setTask(here && attempt?.task ? null : ask.task.key);
     setDraft((d) => (d.trim() ? `${d.trim()}\n\n${taskRequest(ask.task)}` : taskRequest(ask.task)));
     requestAnimationFrame(() => inputRef.current?.focus());
   }, [project, taskAsk?.at]);
+
+  // Contexto limpio para una tarea pedida en una sesión que ya relee mucho contexto.
+  const [cleanContext, setCleanContext] = useState<{ on: boolean; tokens: number } | null>(null);
 
   const submit = async () => {
     if (!project || (!draft.trim() && !hasPasted(attachments)) || problem) return;
@@ -748,7 +757,8 @@ export function AgentPanel() {
       return;
     }
     setAttachments([]);
-    const opts = { base, task: task ?? undefined, agent: agentKind };
+    const opts = { base, task: task ?? undefined, agent: agentKind, newThread: !newMode && !!cleanContext?.on };
+    setCleanContext(null);
     if (newMode) {
       try {
         localStorage.setItem(AGENT_KEY, agentKind);
@@ -1012,6 +1022,8 @@ export function AgentPanel() {
         setDraft={setDraft}
         task={task}
         clearTask={() => setTask(null)}
+        cleanContext={cleanContext}
+        toggleCleanContext={() => setCleanContext((c) => c && { ...c, on: !c.on })}
         base={base}
         setBase={setBase}
         branches={branches}
