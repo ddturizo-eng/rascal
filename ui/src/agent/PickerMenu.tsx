@@ -32,6 +32,7 @@ export function PickerMenu({
   title,
   disabled,
   danger,
+  caution,
   hotkey,
   header,
   footer,
@@ -50,6 +51,8 @@ export function PickerMenu({
   title?: string;
   disabled?: boolean;
   danger?: boolean;
+  /** Valor que conviene notar sin alarmar (p. ej. editar sin preguntar): icono en color de aviso. */
+  caution?: boolean;
   hotkey?: string;
   header?: ReactNode;
   footer?: ReactNode;
@@ -144,7 +147,7 @@ export function PickerMenu({
     <div className={className ? `pk ${className}` : "pk"} ref={ref}>
       <button
         type="button"
-        className={`pk-btn${danger ? " danger" : ""}`}
+        className={`pk-btn${danger ? " danger" : caution ? " caution" : ""}`}
         // El nombre accesible incluye lo que se ve (WCAG 2.5.3): «Modelo: OpenCode · qwen3-coder».
         aria-label={`${label}: ${buttonText}`}
         data-picker={label}

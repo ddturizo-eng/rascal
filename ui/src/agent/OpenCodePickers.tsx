@@ -115,6 +115,7 @@ export function OpenCodePickers({ project, view, saved, modelPicker }: { project
         buttonHint={curMode.scope}
         title={`${curMode.hint}. Vale en caliente (Alt+P)`}
         danger={full}
+        caution={mode === "acceptEdits"}
         disabled={locked}
         hotkey="p"
         items={OPENCODE_MODES.map((m) => ({ value: m.value, label: m.label, detail: m.scope, badges: m.value === "bypassPermissions" ? [{ text: "confirma", tone: "warn" as const }] : undefined }))}
@@ -126,6 +127,7 @@ export function OpenCodePickers({ project, view, saved, modelPicker }: { project
       {modelPicker}
       <PickerMenu
         label="Esfuerzo"
+        className="pk-effort"
         icon={<Brain size={12} />}
         value={effort}
         buttonText={effort === "default" ? "Esfuerzo: normal" : (EFFORT_INFO[effort]?.label ?? effort)}
