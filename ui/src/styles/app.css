@@ -410,6 +410,16 @@ html:not([data-bg="mica"]) .titlebar .status { display: none; }
 .ag-tool-cmd pre { flex: 1; min-width: 0; color: var(--s-text-primary); }
 .ag-tool-copy { flex: none; margin-top: 3px; width: 22px; height: 22px; background: transparent; }
 .ag-tool-copy:hover { background: var(--s-fill-hover); }
+/* Copiar un mensaje: aparece al pasar el ratón o con el foco del teclado. */
+.ag-msg-row { display: flex; align-items: flex-start; gap: 4px; min-width: 0; }
+.ag-msg-row.user { align-self: flex-end; max-width: 85%; justify-content: flex-end; }
+.ag-msg-row.user .ag-msg.from-user { max-width: 100%; }
+.ag-msg-row.agent { flex-direction: column; align-items: stretch; }
+.ag-msg-copy { flex: none; width: 22px; height: 22px; background: transparent; color: var(--s-text-tertiary); opacity: 0; transition: opacity .12s; }
+.ag-msg-row.user .ag-msg-copy { margin-top: 4px; }
+.ag-msg-row.agent .ag-msg-copy { margin-top: -6px; }
+.ag-msg-row:hover .ag-msg-copy, .ag-msg-copy:focus-visible { opacity: 1; }
+.ag-msg-copy:hover { background: var(--s-fill-hover); color: var(--s-text-primary); }
 /* Racha de acciones seguidas, plegada: el recuento, los fallos siempre a la vista y la última. */
 .ag-tool-cmd + .ag-tool-out { border-top: 1px dashed var(--s-border-subtle); padding-top: 6px; }
 .ag-tool pre, .ag-approval pre { margin: 0; padding: 6px 10px 8px; font: var(--s-type-code); white-space: pre-wrap; word-break: break-word; max-height: 240px; overflow: auto; color: var(--s-text-secondary); }

@@ -20,7 +20,7 @@ fn main() {
         ledger: None,
         resume,
         claude: ClaudeOptions::default(),
-        opencode: OpenCodeOptions { model: Some(model.clone()), effort: None },
+        opencode: OpenCodeOptions { model: Some(model.clone()), ..Default::default() },
         tools: None,
     };
 

@@ -35,8 +35,19 @@ async function prompt(id, text) {
   cancelled = false;
   const cwd = process.cwd();
   const msg = `msg_${randomUUID()}`;
-  // Una edición sin permiso (edit: allow) y un comando que lo pide (bash: ask).
+  // Como el real con la configuración de Rascal (todo «ask»): la edición pide permiso (Rascal la
+  // responde solo en «Editar sin preguntar») y el comando también.
+  const opts = [{ optionId: "once", kind: "allow_once", name: "Allow once" }, { optionId: "always", kind: "allow_always", name: "Always allow" }, { optionId: "reject", kind: "reject_once", name: "Reject" }];
   update(session, { sessionUpdate: "tool_call", toolCallId: "call-w", title: "write", kind: "edit", status: "pending", locations: [], rawInput: {} });
+  const w = await ask("session/request_permission", {
+    sessionId: session,
+    toolCall: { toolCallId: "call-w", title: join(cwd, "opencode.txt"), kind: "edit", status: "pending", rawInput: { path: join(cwd, "opencode.txt"), content: "hola desde OpenCode\n" } },
+    options: opts,
+  });
+  if (w.result?.outcome?.optionId !== "once") {
+    update(session, { sessionUpdate: "tool_call_update", toolCallId: "call-w", status: "failed", kind: "edit", title: "write" });
+    return send({ id, result: { stopReason: cancelled ? "cancelled" : "end_turn" } });
+  }
   writeFileSync(join(cwd, "opencode.txt"), "hola desde OpenCode\n");
   update(session, { sessionUpdate: "tool_call_update", toolCallId: "call-w", status: "completed", kind: "edit", title: "write", rawInput: { path: join(cwd, "opencode.txt"), content: "hola desde OpenCode\n" }, content: [{ type: "content", content: { type: "text", text: "Created file successfully" } }] });
   update(session, { sessionUpdate: "tool_call", toolCallId: "call-x", title: "shell", kind: "execute", status: "pending", locations: [{ path: cwd }], rawInput: { cwd } });

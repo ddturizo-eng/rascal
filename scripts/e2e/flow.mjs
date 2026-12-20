@@ -149,6 +149,18 @@ window.__e2e = {
 };
 true`;
 
+/** Hay un `rascal-app.exe` en marcha desde target/debug (un `pnpm tauri dev` del usuario). */
+function debugAppRunning() {
+  if (process.platform !== "win32") return false;
+  try {
+    const out = execFileSync("powershell", ["-NoProfile", "-Command", "(Get-Process rascal-app -ErrorAction SilentlyContinue).Path"], { encoding: "utf8" });
+    const exe = join(ROOT, "target", "debug", "rascal-app.exe").toLowerCase();
+    return out.split(/\r?\n/).some((l) => l.trim().toLowerCase() === exe);
+  } catch {
+    return false;
+  }
+}
+
 async function main() {
   if (await portOpen(DEV_PORT)) {
     DEV_PORT = 1421;
@@ -157,6 +169,11 @@ async function main() {
     log("el puerto 1420 está ocupado: se usa el 1421 y target/e2e (la primera vez compila desde cero)");
   }
   if (await portOpen(CDP_PORT)) throw new Error(`el puerto ${CDP_PORT} está ocupado`);
+  // Un Rascal abierto desde target/debug bloquea su .exe: la compilación de la prueba fallaría.
+  if (!SIDE_BY_SIDE && debugAppRunning()) {
+    SIDE_BY_SIDE = true;
+    log("hay un Rascal abierto desde target/debug: se usa target/e2e (la primera vez compila desde cero)");
+  }
 
   const tmp = mkdtempSync(join(tmpdir(), "rascal-e2e-"));
   const data = join(tmp, "data");
@@ -863,6 +880,7 @@ async function main() {
       await until("tarea en el panel", `!!${item}`);
       await page.eval(`${item}.querySelector('.tk-row').click(), true`);
       await until("pedir en la sesión", `!!__e2e.btn('Pedir en la sesión', ${item})`);
+      if (!(await page.eval(`!!${item}.querySelector('button[aria-label^="Copiar la tarea"]')`))) throw new Error("la tarea no tiene «Copiar»");
       await page.eval(`__e2e.click('Pedir en la sesión', ${item}), true`);
       await until("chip de contexto nuevo", "document.querySelector('.ag-clean')?.getAttribute('aria-checked') === 'true' && document.querySelector('.ag-clean').textContent.includes('Contexto nuevo')");
       if (KEEP) await page.shot(join(tmp, "contexto-nuevo.png"));
@@ -947,6 +965,33 @@ async function main() {
       const a = await page.eval("(async () => (await window.__TAURI_INTERNALS__.invoke('attempt_list', { project: 'e2e' }))[0])()");
       if (a.agent !== "opencode" || !a.sessionRef?.startsWith("ses_")) throw new Error("intento: " + JSON.stringify({ agent: a.agent, ref: a.sessionRef }));
       if (!existsSync(join(a.worktree, "opencode.txt"))) throw new Error("OpenCode no escribió en el worktree del intento");
+      // «Editar sin preguntar» (por defecto): la edición la aprobó Rascal solo; si no, el primer permiso
+      // habría sido «pide cambiar un archivo» y no el del comando (comprobado arriba).
+      if (!(await page.eval("__e2e.rows().some((r) => r.includes('en modo Editar sin preguntar'))"))) throw new Error("falta el aviso del modo al abrir");
+      // Modo en caliente: Manual, guardado en el proyecto; «Automático» no existe en OpenCode.
+      const modes = await page.eval("__e2e.options('Modo de permisos')");
+      if (modes.map((m) => m.value).join("|") !== "default|acceptEdits|plan|bypassPermissions") throw new Error("modos de OpenCode: " + JSON.stringify(modes));
+      await page.eval("__e2e.choose('Modo de permisos', 'default')");
+      await until("modo Manual en la sesión", "__e2e.rows().some((r) => r.includes('OpenCode pasa a modo Manual'))");
+      const savedMode = await page.eval("(async () => (await window.__TAURI_INTERNALS__.invoke('projects_list')).find((p) => p.id === 'e2e').opencode.mode)()");
+      if (savedMode !== "default") throw new Error("modo de OpenCode no guardado: " + savedMode);
+      // Copiar: en la petición y en la respuesta terminada.
+      const copies = await page.eval("[...document.querySelectorAll('.ag-msg-row .ag-msg-copy')].map((b) => b.getAttribute('aria-label'))");
+      if (!copies.includes("Copiar la petición") || !copies.includes("Copiar la respuesta (Markdown)")) throw new Error("botones de copiar: " + JSON.stringify(copies));
+      // ↑ en la caja: la petición anterior; ↓ vuelve a lo que se estaba escribiendo.
+      const arrows = await page.eval(`(async () => {
+        const box = document.querySelector('.ag-compose textarea');
+        __e2e.type(box, 'a medias');
+        await new Promise((r) => setTimeout(r, 50));
+        box.focus();
+        box.setSelectionRange(0, 0);
+        const key = async (k) => { box.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true })); await new Promise((r) => setTimeout(r, 80)); return box.value; };
+        const up = await key('ArrowUp');
+        const down = await key('ArrowDown');
+        __e2e.type(box, '');
+        return [up, down];
+      })()`);
+      if (arrows[0] !== "Crea opencode.txt" || arrows[1] !== "a medias") throw new Error("historial con flechas: " + JSON.stringify(arrows));
       if (KEEP) await page.shot(join(tmp, "opencode.png"));
     });
 

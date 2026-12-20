@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::adapter::{AgentEvent, AgentItem, AgentKind, AgentSession, AgentTodo, ApprovalPrompt, CancelOutcome, Opened, OpenSpec, TurnStats};
+use crate::adapter::{AgentEvent, AgentItem, AgentKind, AgentSession, AgentTodo, ApprovalPrompt, CancelOutcome, ClaudeMode, Opened, OpenSpec, TurnStats};
 use crate::codex::{AppServer, Decision, Incoming};
 use crate::contained::Shutdown;
 
@@ -35,9 +35,48 @@ const TURN_TIMEOUT: Duration = Duration::from_secs(12 * 3600);
 /// Tiempo para que el Job vuelva a su estado de antes del turno tras `session/cancel`.
 const CANCEL_SETTLE: Duration = Duration::from_secs(3);
 
-/// Permisos dentro del intento: edita el worktree sin preguntar; comandos, web y archivos
-/// fuera del worktree piden permiso. Como «Editar sin preguntar» de Claude.
-pub const PERMISSIONS: &str = r#"{"permission":{"edit":"allow","bash":"ask","webfetch":"ask","external_directory":"ask"}}"#;
+/// OpenCode pide permiso para todo lo que no sea leer el worktree, y Rascal responde según el
+/// modo del intento ([`auto_allows`]): así el modo cambia en caliente, sin reabrir la sesión.
+pub const PERMISSIONS: &str = r#"{"permission":{"edit":"ask","bash":"ask","webfetch":"ask","external_directory":"ask"}}"#;
+
+/// Modo de permisos por defecto en OpenCode: edita el worktree sin preguntar.
+pub const DEFAULT_MODE: ClaudeMode = ClaudeMode::AcceptEdits;
+
+/// Modos que ofrece OpenCode. «Automático» es de Claude Code: aquí no existe.
+pub fn mode_supported(mode: ClaudeMode) -> bool {
+    mode != ClaudeMode::Auto
+}
+
+/// Si el modo responde solo a un permiso que pide OpenCode. `kind` es el de la herramienta
+/// (`edit`, `execute`, `fetch`, `read`…) y `path`, el archivo que toca, si lo dice.
+/// - Manual y Plan: siempre preguntan.
+/// - Editar sin preguntar: ediciones dentro del worktree, sí; lo demás pregunta.
+/// - Acceso completo: todo, sin preguntar.
+pub fn auto_allows(mode: ClaudeMode, kind: &str, path: Option<&str>, cwd: &Path) -> bool {
+    match mode {
+        ClaudeMode::BypassPermissions => true,
+        ClaudeMode::AcceptEdits => kind == "edit" && path.is_some_and(|p| inside(cwd, p)),
+        _ => false,
+    }
+}
+
+/// `path` (absoluta o relativa al worktree) queda dentro de `cwd`, sin `..` que salga.
+fn inside(cwd: &Path, path: &str) -> bool {
+    let p = Path::new(path);
+    let full = if p.is_absolute() { p.to_path_buf() } else { cwd.join(p) };
+    let mut parts: Vec<String> = Vec::new();
+    for c in full.components() {
+        match c {
+            std::path::Component::ParentDir => {
+                parts.pop();
+            }
+            std::path::Component::CurDir => {}
+            other => parts.push(other.as_os_str().to_string_lossy().to_lowercase().replace('\\', "/")),
+        }
+    }
+    let base: Vec<String> = cwd.components().filter(|c| !matches!(c, std::path::Component::CurDir)).map(|c| c.as_os_str().to_string_lossy().to_lowercase().replace('\\', "/")).collect();
+    parts.len() > base.len() && parts[..base.len()] == base[..]
+}
 
 /// Opciones de OpenCode por proyecto (`opencode` en `projects.json`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,6 +88,15 @@ pub struct OpenCodeOptions {
     /// `low`, `high`, `max`. `None`: el de la configuración.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
+    /// Modo de permisos. `None`: [`DEFAULT_MODE`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<ClaudeMode>,
+}
+
+impl OpenCodeOptions {
+    pub fn mode(&self) -> ClaudeMode {
+        self.mode.filter(|m| mode_supported(*m)).unwrap_or(DEFAULT_MODE)
+    }
 }
 
 /// Niveles de esfuerzo que ofrece OpenCode (además de `default`).
@@ -132,6 +180,10 @@ pub struct OpenCodeAgent {
     pending: Mutex<HashMap<String, Pending>>,
     cancelling: Mutex<bool>,
     baseline: Mutex<Vec<u32>>,
+    /// Modo de permisos: decide qué permisos responde Rascal sin preguntar.
+    mode: Mutex<ClaudeMode>,
+    /// Worktree del intento: «Editar sin preguntar» solo vale dentro.
+    cwd: PathBuf,
 }
 
 impl OpenCodeAgent {
@@ -185,7 +237,13 @@ impl OpenCodeAgent {
             pending: Mutex::default(),
             cancelling: Mutex::new(false),
             baseline: Mutex::default(),
+            mode: Mutex::new(DEFAULT_MODE),
+            cwd: spec.cwd.clone(),
         };
+        let mode = spec.opencode.mode();
+        if let Err(e) = agent.set_mode(mode) {
+            agent.local.lock().unwrap().push_back(AgentEvent::Notice(format!("OpenCode no aceptó el modo Plan: {e}.")));
+        }
         // El modelo y el esfuerzo del proyecto; uno que OpenCode no acepta se avisa y la sesión sigue.
         if let Some(model) = &spec.opencode.model {
             if let Err(e) = agent.set_option("model", model) {
@@ -213,6 +271,16 @@ impl OpenCodeAgent {
             Incoming::Notification { .. } => Vec::new(),
             Incoming::Request { id, method, params } if method == "session/request_permission" => {
                 let request_id = id.to_string();
+                let call = params.get("toolCall");
+                let kind = call.and_then(|c| c.get("kind")).and_then(Value::as_str).unwrap_or_default();
+                let path = call.and_then(|c| c.pointer("/rawInput/path").or_else(|| c.pointer("/rawInput/filePath"))).and_then(Value::as_str);
+                if auto_allows(*self.mode.lock().unwrap(), kind, path, &self.cwd) {
+                    let allow = params.get("options").and_then(Value::as_array).and_then(|o| o.iter().find(|o| o.get("kind").and_then(Value::as_str) == Some("allow_once"))).and_then(|o| o.get("optionId")).cloned();
+                    if let Some(option) = allow {
+                        let _ = self.server.respond(&id, json!({ "outcome": { "outcome": "selected", "optionId": option } }));
+                        return Vec::new();
+                    }
+                }
                 let (prompt, pending) = permission(&request_id, id, &params);
                 self.pending.lock().unwrap().insert(request_id, pending);
                 vec![AgentEvent::Approval(prompt)]
@@ -440,6 +508,21 @@ impl AgentSession for OpenCodeAgent {
         self.server.shutdown(grace)
     }
 
+    fn set_mode(&self, mode: ClaudeMode) -> Result<(), String> {
+        if !mode_supported(mode) {
+            return Err("OpenCode no tiene modo Automático".into());
+        }
+        let was = std::mem::replace(&mut *self.mode.lock().unwrap(), mode);
+        // Plan es un agente de OpenCode (solo lee y propone); el resto trabaja con «build».
+        if mode == ClaudeMode::Plan {
+            self.set_option("mode", "plan")
+        } else if was == ClaudeMode::Plan {
+            self.set_option("mode", "build")
+        } else {
+            Ok(())
+        }
+    }
+
     fn set_model(&self, model: Option<&str>) -> Result<(), String> {
         match model {
             Some(m) => self.set_option("model", m),
@@ -585,6 +668,33 @@ mod tests {
         merge_tool(&mut edit, &json!({ "toolCallId": "2", "title": "write", "kind": "edit", "status": "in_progress", "rawInput": { "path": "C:\\w\\hola.txt", "content": "hola\nadiós" } }));
         merge_tool(&mut edit, &json!({ "toolCallId": "2", "status": "completed", "content": [{ "type": "content", "content": { "type": "text", "text": "Created file successfully" } }] }));
         assert_eq!((edit.kind.as_str(), edit.text.as_str(), edit.added, edit.status.as_str()), ("fileChange", "C:\\w\\hola.txt", Some(2), "completed"));
+    }
+
+    #[test]
+    fn mode_decides_which_permissions_rascal_answers() {
+        let w = Path::new("C:\\w\\intento-1");
+        let inside_file = Some("C:\\w\\intento-1\\src\\a.rs");
+        // Manual y Plan: todo pregunta.
+        for m in [ClaudeMode::Default, ClaudeMode::Plan] {
+            assert!(!auto_allows(m, "edit", inside_file, w));
+            assert!(!auto_allows(m, "execute", None, w));
+        }
+        // Editar sin preguntar: solo ediciones dentro del worktree.
+        let m = ClaudeMode::AcceptEdits;
+        assert!(auto_allows(m, "edit", inside_file, w));
+        assert!(auto_allows(m, "edit", Some("src/b.rs"), w));
+        assert!(!auto_allows(m, "edit", Some("..\\otro\\x.rs"), w));
+        assert!(!auto_allows(m, "edit", Some("C:\\w\\intento-10\\x.rs"), w));
+        assert!(!auto_allows(m, "edit", Some("C:\\w\\intento-1"), w));
+        assert!(!auto_allows(m, "edit", None, w));
+        assert!(!auto_allows(m, "execute", None, w));
+        assert!(!auto_allows(m, "fetch", None, w));
+        assert!(!auto_allows(m, "read", Some("C:\\Windows\\win.ini"), w));
+        // Acceso completo: nada pregunta.
+        assert!(auto_allows(ClaudeMode::BypassPermissions, "read", Some("C:\\Windows\\win.ini"), w));
+        // Automático no existe en OpenCode: lo guardado se trata como el modo por defecto.
+        assert_eq!(OpenCodeOptions { mode: Some(ClaudeMode::Auto), ..Default::default() }.mode(), DEFAULT_MODE);
+        assert_eq!(OpenCodeOptions::default().mode(), ClaudeMode::AcceptEdits);
     }
 
     #[test]

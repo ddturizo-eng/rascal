@@ -36,9 +36,17 @@ sesiones y vive fuera del Job de Rascal.
 ## Hallazgos
 
 1. **Sin configuración, OpenCode no pide permiso para nada**: edita y ejecuta directamente.
-   Rascal lanza `opencode acp` con `OPENCODE_CONFIG_CONTENT`, que manda sobre `opencode.json`:
-   `edit: allow`, `bash: ask`, `webfetch: ask`, `external_directory: ask`. Es decir: edita el
-   worktree sin preguntar y pide permiso para comandos, web y archivos fuera del worktree.
+   Rascal lanza `opencode acp` con `OPENCODE_CONFIG_CONTENT`, que manda sobre `opencode.json`,
+   con todo en `ask` (`edit`, `bash`, `webfetch`, `external_directory`). Leer el worktree no
+   pregunta. Rascal responde según el modo del intento (`auto_allows`), en caliente:
+   - **Manual**: pregunta todo.
+   - **Editar sin preguntar** (por defecto): aprueba solo las ediciones dentro del worktree.
+   - **Plan**: el agente `plan` de OpenCode, con `set_config_option mode`.
+   - **Acceso completo**: aprueba todo, tras confirmarlo.
+
+   El `kind` que llega en `session/request_permission` es `edit` (con `rawInput.path`),
+   `execute`, `fetch`, y `read` para archivos fuera del worktree. «Automático» es de Claude Code
+   y no se ofrece.
 2. **Contención**: `opencode acp` lanza su propio `opencode serve --stdio --port 0` como hijo, y
    los comandos cuelgan de este (`bash.exe -c …`). Todo queda en el Job del intento. Comprobado
    con la cadena de padres de un `ping` lanzado por el agente.

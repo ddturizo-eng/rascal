@@ -561,8 +561,8 @@ fn open_session(app: &AppHandle, agents: &Agents, project: &str, mode: Mode, att
         probe_transcript(s, resumed_ref.as_deref());
         s.sandbox_noted = false;
         let claude_session = kind == AgentKind::Claude;
-        s.view.mode = claude_session.then_some(claude.permission_mode);
         let opencode_session = kind == AgentKind::OpenCode;
+        s.view.mode = if claude_session { Some(claude.permission_mode) } else if opencode_session { Some(opencode.mode()) } else { None };
         s.view.model = if claude_session { claude.model.clone() } else if opencode_session { opencode.model.clone() } else { None };
         s.view.models = server.models();
         s.view.effort = if claude_session { claude.effort.clone() } else if opencode_session { opencode.effort.clone() } else { None };
@@ -580,7 +580,7 @@ fn open_session(app: &AppHandle, agents: &Agents, project: &str, mode: Mode, att
         }
         if kind == AgentKind::OpenCode {
             let model = opencode.model.as_deref().unwrap_or("el modelo de tu configuración de OpenCode");
-            s.push(notice(&format!("OpenCode con {model}: edita el worktree sin preguntar; los comandos, la web y los archivos fuera del worktree piden permiso. No tiene sandbox: Rascal contiene sus procesos en un Job Object.")));
+            s.push(notice(&format!("OpenCode con {model}, en {}: {}. No tiene sandbox: Rascal contiene sus procesos en un Job Object.", mode_label(opencode.mode()), opencode_scope(opencode.mode()))));
         }
     });
     let app2 = app.clone();
@@ -912,6 +912,36 @@ pub fn opencode_set_model(app: AppHandle, agents: State<'_, Agents>, project: St
     }
     let mut opts = opencode_options(&app, &project);
     opts.model = model;
+    crate::save_opencode_options(&app, &project, &opts)
+}
+
+/// Qué pide permiso en OpenCode con cada modo (ver `rascal_core::opencode::auto_allows`).
+fn opencode_scope(mode: ClaudeMode) -> &'static str {
+    match mode {
+        ClaudeMode::Default => "pide permiso para cada edición, comando, web y archivo fuera del worktree",
+        ClaudeMode::Plan => "solo lee y propone un plan; lo demás pide permiso",
+        ClaudeMode::BypassPermissions => "edita y ejecuta sin preguntar nada",
+        _ => "edita el worktree sin preguntar; los comandos, la web y los archivos fuera del worktree piden permiso",
+    }
+}
+
+/// Cambia el modo de permisos de OpenCode: en la sesión abierta (en caliente: Rascal responde
+/// los permisos según el modo) y en el proyecto.
+#[tauri::command(async)]
+pub fn opencode_set_mode(app: AppHandle, agents: State<'_, Agents>, project: String, mode: String) -> Result<(), String> {
+    let mode = ClaudeMode::parse(&mode)?;
+    if !rascal_core::opencode::mode_supported(mode) {
+        return Err("OpenCode no tiene modo Automático".into());
+    }
+    if let Some(server) = opencode_server(&agents, &project) {
+        server.set_mode(mode)?;
+        agents.update(&project, |s| {
+            s.view.mode = Some(mode);
+            s.push(notice(&format!("OpenCode pasa a {}: {}.", mode_label(mode), opencode_scope(mode))));
+        });
+    }
+    let mut opts = opencode_options(&app, &project);
+    opts.mode = Some(mode);
     crate::save_opencode_options(&app, &project, &opts)
 }
 

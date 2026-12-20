@@ -3,6 +3,7 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { AlertTriangle, ClipboardPaste, CornerDownLeft, FileText, FolderGit2, GitBranchPlus, GitCompare, ListChecks, ListOrdered, Plug, Plus, SendHorizontal, Sparkles, X } from "lucide-react";
 import { AGENT_LABEL, type AgentKind, type Attempt, type SessionView } from "./store";
 import { isLongPaste, lineCount, normalizePaste, pastedBlock, previewLines } from "./paste";
+import { NAV_START, arrowNavigates, stepHistory, type HistoryNav } from "./promptHistory";
 import { useDismiss } from "../useDismiss";
 import type { CleanContext } from "./AgentPanel";
 
@@ -243,6 +244,7 @@ export function Composer({
   queue,
   clearQueue,
   problem,
+  history,
 }: {
   view: SessionView | undefined;
   label: string;
@@ -276,6 +278,8 @@ export function Composer({
   clearQueue: () => void;
   /** Motivo por el que no se puede enviar con la selección actual (modelo, esfuerzo). */
   problem: string | null;
+  /** Peticiones enviadas en este proyecto, la más reciente primero (↑/↓ las recorren). */
+  history: string[];
 }) {
   const state = view?.state.state;
   const attempt = view?.attempt ?? null;
@@ -322,6 +326,9 @@ export function Composer({
     setDraft(draft.trim() ? `${draft.trimEnd()}\n\n${a.text}` : a.text);
     inputRef.current?.focus();
   };
+  // Posición en el historial (↑/↓); vuelve al borrador al enviar o al cambiar de historial.
+  const [nav, setNav] = useState<HistoryNav>(NAV_START);
+  useEffect(() => setNav(NAV_START), [history]);
   const sendable = !!draft.trim() || hasPasted(attachments);
   return (
     <div className="ag-compose">
@@ -394,8 +401,11 @@ export function Composer({
           rows={1}
           aria-label="Petición al agente"
           aria-keyshortcuts="Enter Shift+Enter"
-          title="Enter envía · Mayús+Enter salto de línea · Alt+P permisos · Alt+M modelo · Alt+E esfuerzo"
-          onChange={(e) => setDraft(e.target.value)}
+          title="Enter envía · Mayús+Enter salto de línea · ↑/↓ peticiones anteriores · Alt+P permisos · Alt+M modelo · Alt+E esfuerzo"
+          onChange={(e) => {
+            setNav(NAV_START);
+            setDraft(e.target.value);
+          }}
           onPaste={(e) => {
             const raw = e.clipboardData.getData("text/plain");
             if (!raw || !isLongPaste(raw)) return;
@@ -403,6 +413,25 @@ export function Composer({
             setAttachments([...attachments, { kind: "text", id: `p${++pasteSeq}`, text: normalizePaste(raw) }]);
           }}
           onKeyDown={(e) => {
+            // ↑/↓ desde la primera o la última línea: peticiones anteriores, como en una terminal.
+            if ((e.key === "ArrowUp" || e.key === "ArrowDown") && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.nativeEvent.isComposing) {
+              const dir = e.key === "ArrowUp" ? "up" : "down";
+              const el = e.currentTarget;
+              if (arrowNavigates(el.value, el.selectionStart, el.selectionEnd, dir)) {
+                const r = stepHistory(history, nav, draft, dir);
+                if (r) {
+                  e.preventDefault();
+                  setNav(r.nav);
+                  setDraft(r.text);
+                  // ↑ deja el cursor al principio (para seguir subiendo); ↓, al final.
+                  requestAnimationFrame(() => {
+                    const pos = dir === "up" ? 0 : r.text.length;
+                    el.setSelectionRange(pos, pos);
+                  });
+                  return;
+                }
+              }
+            }
             if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
               e.preventDefault();
               if (!blocked) onSend();

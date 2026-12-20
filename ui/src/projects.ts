@@ -19,6 +19,8 @@ export interface Project {
 export interface OpenCodeOptions {
   model?: string | null;
   effort?: string | null;
+  /** Modo de permisos; sin él, «Editar sin preguntar». OpenCode no tiene «Automático». */
+  mode?: ClaudeMode | null;
 }
 
 /** `isolated`: solo la configuración del proyecto; `user`: también plugins, hooks y skills del usuario. */
