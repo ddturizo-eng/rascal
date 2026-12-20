@@ -785,13 +785,19 @@ async function main() {
       await page.eval("__e2e.type(document.querySelector('.ag-compose textarea'), '/captura'), true");
       await sleep(100);
       await page.eval("__e2e.click('Enviar'), true");
+      // Antes de que llegue nada, «Pensando…» con su tiempo.
+      await until("pensando tras enviar", "(() => { const t = document.querySelector('.ag-thinking'); return !!t && /\\d+ s/.test(t.textContent); })()");
       // Mientras corre el comando, la línea dice lo que hace y cuánto lleva.
       const live = await until("acción en curso con su tiempo", "(() => { const l = document.querySelector('.ag-line.live'); return l && /^\\d+ s$/.test(l.querySelector('.ag-line-time')?.textContent ?? '') ? l.querySelector('.ag-line-text').textContent : null; })()");
       if (live !== "Pasa las pruebas de la interfaz") throw new Error("línea viva: " + live);
       await until("lista de tareas en curso", "document.querySelectorAll('.ag-todos').length === 1 && document.querySelector('.ag-todos header b').textContent === 'Pasando las pruebas'");
       // La captura leída se ve a tamaño de lectura.
       await until("captura a la vista", "(() => { const i = document.querySelector('.ag-line-wrap .ag-img img'); return !!i && i.complete && i.naturalWidth === 320; })()");
-      await until("turno terminado", "__e2e.state() === 'Lista' && __e2e.rows().some((r) => r.includes('las pruebas pasan'))");
+      // La respuesta final crece en su sitio, sin saltar entera, y luego queda terminada.
+      const partial = await until("respuesta creciendo", "(() => { const m = document.querySelector('.ag-msg.from-agent.live'); const t = m?.innerText.trim() ?? ''; return t.length > 0 && t.length < 40 && t.startsWith('Listo') ? t : null; })()");
+      if (!"Listo: ajusté los estilos y las pruebas pasan.".startsWith(partial)) throw new Error("texto parcial: " + partial);
+      await until("turno terminado", "__e2e.state() === 'Lista' && __e2e.rows().some((r) => r.includes('las pruebas pasan')) && !document.querySelector('.ag-msg.live') && !document.querySelector('.ag-thinking')");
+      if ((await page.eval("[...document.querySelectorAll('.ag-msg.from-agent')].filter((e) => e.innerText.includes('las pruebas pasan')).length")) !== 1) throw new Error("respuesta duplicada");
       const line = await page.eval("[...document.querySelectorAll('.ag-line-text')].map((e) => e.textContent).find((t) => t.includes('captura.png'))");
       if (line !== "Leyó captura.png, editó app.css, creó nuevo.ts, ejecutó un comando") throw new Error("línea de acciones: " + line);
       const stats = await page.eval("[...document.querySelectorAll('.ag-line')].find((l) => l.textContent.includes('captura.png')).querySelector('.ag-stats').textContent");
@@ -814,6 +820,29 @@ async function main() {
       await until("captura ampliada", "!!document.querySelector('.ag-lightbox img')");
       for (const type of ["keyDown", "keyUp"]) await page.call("Input.dispatchKeyEvent", { type, key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
       await until("captura cerrada", "!document.querySelector('.ag-lightbox')");
+    });
+
+    await step("Claude termina una tarea: queda en revisión con su evidencia, y Tareas se refresca a mano", async () => {
+      await page.eval("__e2e.type(document.querySelector('.ag-compose textarea'), '/revision'), true");
+      await sleep(100);
+      await page.eval("__e2e.click('Enviar'), true");
+      await until("turno de revisión terminado", "__e2e.state() === 'Lista' && __e2e.rows().some((r) => r.includes('Hecho: '))");
+      const reply = await page.eval("__e2e.rows().find((r) => r.includes('Hecho: '))");
+      if (!reply.includes("queda en revisión")) throw new Error("respuesta: " + reply);
+      const t = await page.eval("(async () => (await window.__TAURI_INTERNALS__.invoke('tasks_list', { project: 'e2e' })).tasks.find((t) => t.title === 'Documentar la API'))()");
+      if (t.state !== "review" || t.mark?.by !== "claude" || !t.mark.note.includes("PATCH")) throw new Error("tarea: " + JSON.stringify(t));
+      // En el panel: arriba (pide atención), con la evidencia y «Revisar».
+      await page.eval("[...document.querySelectorAll('.nav .row')].find((e) => e.querySelector('.nav-label')?.textContent === 'Tareas').click(), true");
+      await page.eval("__e2e.click('Refrescar tareas'), true");
+      await until("refresco con giro", "!!document.querySelector('.tk-refresh.spinning')");
+      await until("refresco terminado", "!document.querySelector('.tk-refresh.spinning')");
+      const item = `document.querySelector('.tk-item[data-key="${t.key}"]')`;
+      await until("tarea en revisión en el panel", `!!${item} && ${item}.innerText.includes('En revisión')`);
+      await page.eval(`${item}.querySelector('.tk-row').click(), true`);
+      await until("evidencia y Revisar", `${item}.innerText.includes('Claude la marcó en revisión: docs/api.md cubre') && !!__e2e.btn('Revisar', ${item})`);
+      if (KEEP) await page.shot(join(tmp, "tarea-revision.png"));
+      await page.eval(`${item}.querySelector('.tk-row').click(), true`);
+      await page.eval("[...document.querySelectorAll('.nav .row')].find((e) => e.querySelector('.nav-label')?.textContent === 'Sesión').click(), true");
     });
 
     await step("navegación en su ancho mínimo: la pestaña se ve entera", async () => {

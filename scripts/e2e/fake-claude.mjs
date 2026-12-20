@@ -76,6 +76,15 @@ async function manageTasks() {
   result("Tareas gestionadas.");
 }
 
+/** `/revision`: crea una tarea, la «termina» y la pasa a revisión con la evidencia, como al
+ *  cumplir su criterio. */
+async function reviewTurn() {
+  const k = (await useTool("task_create", { title: "Documentar la API", acceptance: "docs/api.md describe los tres endpoints" })).match(/Creada (\S+):/)[1];
+  const r = await useTool("task_set_state", { key: k, state: "review", note: "docs/api.md cubre GET /tareas, POST /tareas y PATCH /tareas/:id" });
+  send({ type: "assistant", message: { id: `msgrev${turn}`, content: [{ type: "text", text: `Hecho: ${r}` }] } });
+  result("Revisión pedida.");
+}
+
 // `/largo`: un comando de shell muy largo (no cabe en el resumen) y después una respuesta
 // que llega en muchos mensajes espaciados, para probar el comando completo y «Ir al final».
 const LONG_COMMAND =
@@ -130,6 +139,8 @@ async function captureTurn() {
     send({ type: "assistant", message: { id: `m${id}${turn}`, content: [{ type: "tool_use", id: `${id}${turn}`, name, input }] } });
     if (content !== undefined) send({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: `${id}${turn}`, content, is_error: false }] } });
   };
+  // Unos segundos sin nada, como mientras el modelo piensa: la UI dice «Pensando…».
+  await new Promise((r) => setTimeout(r, 1500));
   tool("todo1", "TodoWrite", { todos: todos("in_progress", "pending", "pending") }, "ok");
   send({ type: "assistant", message: { id: `mt1${turn}`, content: [{ type: "text", text: "Miro la captura antes de tocar nada." }] } });
   tool("read", "Read", { file_path: join(dirname(FILE), "captura.png") }, [{ type: "image", source: { type: "base64", media_type: "image/png", data: PNG_B64 } }]);
@@ -142,7 +153,17 @@ async function captureTurn() {
   await new Promise((r) => setTimeout(r, 2500));
   send({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: `cmd${turn}`, content: "22 pruebas OK", is_error: false }] } });
   tool("todo4", "TodoWrite", { todos: todos("completed", "completed", "completed") }, "ok");
-  send({ type: "assistant", message: { id: `mt2${turn}`, content: [{ type: "text", text: "Listo: ajusté los estilos y las pruebas pasan.\n\n¿Lo pruebas primero o lo mergeo ya?" }] } });
+  // La respuesta final llega a trozos (--include-partial-messages) y luego entera.
+  const final = "Listo: ajusté los estilos y las pruebas pasan.\n\n¿Lo pruebas primero o lo mergeo ya?";
+  const ev = (event) => send({ type: "stream_event", event, session_id: session });
+  ev({ type: "message_start", message: { id: `mt2${turn}` } });
+  ev({ type: "content_block_start", index: 0, content_block: { type: "text", text: "" } });
+  for (const piece of final.match(/.{1,6}/gs)) {
+    ev({ type: "content_block_delta", index: 0, delta: { type: "text_delta", text: piece } });
+    await new Promise((r) => setTimeout(r, 60));
+  }
+  ev({ type: "content_block_stop", index: 0 });
+  send({ type: "assistant", message: { id: `mt2${turn}`, content: [{ type: "text", text: final }] } });
   result("Listo.");
 }
 
@@ -198,6 +219,13 @@ rl.on("line", (line) => {
     send({ type: "system", subtype: "init", session_id: session, tools: ["Write", ...mcpTools.map((t) => `mcp__rascal__${t}`)], permissionMode: "default" });
     if (String(m.message?.content).trim() === "/largo") {
       void longTurn();
+      return;
+    }
+    if (String(m.message?.content).trim() === "/revision") {
+      reviewTurn().catch((e) => {
+        send({ type: "assistant", message: { id: `msgreverr${turn}`, content: [{ type: "text", text: "Falló: " + e.message }] } });
+        result(e.message, true);
+      });
       return;
     }
     if (String(m.message?.content).trim() === "/captura") {

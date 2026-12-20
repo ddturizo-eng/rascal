@@ -71,6 +71,8 @@ impl ClaudeSpec {
     pub fn command(&self) -> Command {
         let mut cmd = Command::new(&self.program);
         cmd.args(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"]);
+        // Texto a trozos (`stream_event`): la respuesta se ve crecer en lugar de llegar de golpe.
+        cmd.arg("--include-partial-messages");
         cmd.args(["--permission-prompt-tool", "stdio", "--permission-mode", &self.permission_mode]);
         // Sin servidores MCP: ni los del usuario ni los de plugins (ver hallazgo 7 del spike 4).
         cmd.arg("--strict-mcp-config");

@@ -201,3 +201,50 @@ export function QuickReplies({ options, onPick, onDismiss }: { options: string[]
     </div>
   );
 }
+
+// ---------------------------------------------------------------------------------------------
+// Respuesta en curso: el texto llega a trozos y se revela a ritmo constante, como en los chats
+// de LLM, en lugar de saltar a golpes. Lo que ya estaba terminado al verse se pinta entero.
+
+const reducedMotion = () => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+function useSmoothText(text: string, live: boolean): string {
+  const animating = useRef(live && !reducedMotion());
+  const [shown, setShown] = useState(animating.current ? 0 : text.length);
+  useEffect(() => {
+    if (!animating.current) return;
+    if (shown >= text.length) {
+      if (!live) animating.current = false;
+      return;
+    }
+    // Paso proporcional a lo pendiente: alcanza al texto sin quedarse atrás, y al terminar el
+    // bloque acaba rápido.
+    const t = setTimeout(() => {
+      setShown((n) => Math.min(text.length, n + Math.max(3, Math.ceil((text.length - n) / (live ? 10 : 4)))));
+    }, 30);
+    return () => clearTimeout(t);
+  }, [shown, text, live]);
+  return animating.current ? text.slice(0, shown) : text;
+}
+
+export function AgentText({ item, render }: { item: Item; render: (text: string) => ReactNode }) {
+  const live = item.status === "inProgress";
+  const text = useSmoothText(item.text.trim(), live);
+  return (
+    <div className={`ag-msg from-agent md ${live ? "live" : ""}`} aria-busy={live || undefined}>
+      {text ? render(text) : "…"}
+    </div>
+  );
+}
+
+/** Mientras el agente trabaja y no hay nada a la vista: puntos, «Pensando» y el tiempo. */
+export function Thinking({ since }: { since: Item | undefined }) {
+  const secs = useElapsed(since);
+  return (
+    <div className="ag-thinking" role="status">
+      <span className="ag-line-dots" aria-hidden />
+      <span>Pensando…</span>
+      {secs >= 1 && <span className="ag-line-time">{elapsedText(secs)}</span>}
+    </div>
+  );
+}
