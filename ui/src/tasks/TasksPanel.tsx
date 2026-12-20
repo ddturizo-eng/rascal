@@ -447,9 +447,7 @@ export function TasksPanel() {
                       <button className="tb-btn" onClick={() => setEditing(t.id)}>
                         <Pencil size={12} /> Editar
                       </button>
-                      <CopyButton text={taskText(t)} label="Copiar la tarea: clave, título y criterio" className="tb-btn">
-                        Copiar
-                      </CopyButton>
+                      <CopyButton text={taskText(t)} label="Copiar la tarea: clave, título y criterio" className="tb-btn icon" />
                     </div>
                   )}
                 </div>

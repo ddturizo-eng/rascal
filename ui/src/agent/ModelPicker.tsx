@@ -196,26 +196,13 @@ export function ModelPicker({
 
   return (
     <>
-      {suggest && (
-        <button
-          type="button"
-          className="ag-suggest"
-          title={`${suggest.why}\nFuentes: ${rec!.sources.map((s) => s.label).join("; ")}`}
-          disabled={locked}
-          onClick={() => void apply(key(suggest.agent, suggest.value))}
-        >
-          <Sparkles size={11} />
-          <span>
-            Para «{rec!.label}»: <strong>{suggest.name}</strong>
-          </span>
-        </button>
-      )}
       <PickerMenu
+        className="pk-model"
         label="Modelo"
         icon={<Cpu size={12} />}
         value={value}
-        buttonText={shown}
-        buttonHint={fixed ? undefined : agent === "opencode" ? "OpenCode" : "Claude Code"}
+        // En un intento nuevo el modelo decide también el agente: se ve siempre cuál, aun en estrecho.
+        buttonText={fixed ? shown : `${agent === "opencode" ? "OpenCode" : "Claude"} · ${shown}`}
         title={
           agent === "opencode"
             ? `${ocModel === "default" ? "El modelo de tu configuración de OpenCode" : ocModel}. Vale desde el próximo mensaje (Alt+M)`
@@ -249,6 +236,21 @@ export function ModelPicker({
           </div>
         }
       />
+      {suggest && (
+        <button
+          type="button"
+          className="ag-suggest"
+          title={`Recomendado para «${rec!.label}»: ${suggest.why}\nFuentes: ${rec!.sources.map((s) => s.label).join("; ")}\nUn clic lo elige.`}
+          aria-label={`Usar el modelo recomendado: ${suggest.name}`}
+          disabled={locked}
+          onClick={() => void apply(key(suggest.agent, suggest.value))}
+        >
+          <Sparkles size={11} />
+          <span>
+            Sugerido: <strong>{suggest.name}</strong>
+          </span>
+        </button>
+      )}
     </>
   );
 }

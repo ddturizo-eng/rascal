@@ -618,6 +618,10 @@ html:not([data-bg="mica"]) .titlebar .status { display: none; }
 /* Recomendación de modelo según la petición (recommend.ts): un clic la aplica. */
 .ag-suggest { display: inline-flex; align-items: center; gap: 5px; max-width: 280px; height: 24px; padding: 0 8px; border: 1px dashed var(--s-border-subtle); border-radius: 6px; background: none; color: var(--s-text-secondary); font: var(--s-type-meta); cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ag-suggest span { overflow: hidden; text-overflow: ellipsis; }
+/* El modelo es lo que más importa de la barra: no se encoge; si falta sitio, cede la sugerencia. */
+.pk.pk-model { flex-shrink: 0; }
+.pk.pk-model .pk-btn { max-width: 300px; }
+.ag-suggest { flex-shrink: 1; min-width: 0; }
 .ag-suggest strong { color: var(--s-text-primary); font-weight: 500; }
 .ag-suggest:hover:not(:disabled) { border-style: solid; color: var(--s-text-primary); }
 .ag-suggest:disabled { opacity: .5; cursor: default; }

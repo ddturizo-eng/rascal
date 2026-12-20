@@ -36,6 +36,7 @@ export function PickerMenu({
   header,
   footer,
   search,
+  className,
 }: {
   /** Nombre accesible del botón (y del menú). */
   label: string;
@@ -54,6 +55,8 @@ export function PickerMenu({
   footer?: ReactNode;
   /** Caja de búsqueda arriba del menú: recibe el foco al abrir; ↓ baja a la lista e Intro elige la primera. */
   search?: { value: string; onChange: (value: string) => void; placeholder: string };
+  /** Clase extra del contenedor (p. ej. para que no se encoja). */
+  className?: string;
 }) {
   const [open, setOpen] = useState(false);
   const [focus, setFocus] = useState(0);
@@ -122,7 +125,7 @@ export function PickerMenu({
 
   let lastGroup: string | undefined;
   return (
-    <div className="pk" ref={ref}>
+    <div className={className ? `pk ${className}` : "pk"} ref={ref}>
       <button
         type="button"
         className={`pk-btn${danger ? " danger" : ""}`}

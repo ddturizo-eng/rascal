@@ -925,14 +925,23 @@ async function main() {
       await until("OpenCode como intento nuevo", "(async () => { const { menu } = await __e2e.openMenu('Modelo'); return menu.innerText.includes('INTENTO NUEVO') && !menu.querySelector('[data-value=\"opencode:deepseek/deepseek-v4-pro\"]').getAttribute('aria-disabled'); })()");
       await page.eval("__e2e.choose('Modelo', 'opencode:deepseek/deepseek-v4-pro')");
       await until("modo intento nuevo", "document.querySelector('.ag-compose-bar')?.innerText.includes('Rama nueva desde') && document.querySelector('button[aria-label=\"Modelo\"]')?.dataset.value === 'opencode:deepseek/deepseek-v4-pro'");
-      const agentSel = "document.querySelector('select[aria-label=\"Agente\"]').value";
+      // El agente sale del modelo elegido (no hay selector aparte): se lee en la cabecera.
+      const agentSel = "({ OpenCode: 'opencode', Claude: 'claude' })[document.querySelector('.ag-provider')?.textContent.trim()]";
       // Recomendación según la petición: un cambio mecánico propone el DeepSeek gratuito; un clic lo aplica y cambia el agente.
       await page.eval("__e2e.type(document.querySelector('.ag-compose textarea'), 'Renombra la función y formatea el archivo'), true");
-      await until("recomendación", "document.querySelector('.ag-suggest')?.innerText.includes('DeepSeek V4.1 Flash (gratis)')");
+      await until("recomendación", "document.querySelector('.ag-suggest')?.innerText.includes('Sugerido: DeepSeek V4.1 Flash (gratis)')");
       if (KEEP) {
         await page.eval("__e2e.openMenu('Modelo').then(() => true)");
         await page.shot(join(tmp, "modelos-recomendados.png"));
         await page.eval("document.querySelector('button[aria-label=\"Modelo\"]').click(), true");
+        // Anchos estrechos: la barra del compositor con chip, modo, modelo y esfuerzo.
+        for (const w of [1280, 1024, 800]) {
+          await page.call("Emulation.setDeviceMetricsOverride", { width: w, height: 800, deviceScaleFactor: 1, mobile: false });
+          await sleep(300);
+          await page.shot(join(tmp, `compositor-${w}.png`));
+        }
+        await page.call("Emulation.clearDeviceMetricsOverride", {});
+        await sleep(300);
       }
       await page.eval("document.querySelector('.ag-suggest').click(), true");
       await until("agente y modelo recomendados", `${agentSel} === 'opencode' && document.querySelector('button[aria-label="Modelo"]')?.dataset.value === 'opencode:opencode/deepseek-v4.1-flash-free' && !document.querySelector('.ag-suggest')`);

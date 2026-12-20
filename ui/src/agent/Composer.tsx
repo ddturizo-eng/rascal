@@ -467,13 +467,17 @@ export function Composer({
                 </option>
               ))}
             </select>
-            <select className="ag-compose-pick" value={agent} aria-label="Agente" title="El agente queda fijo para el intento" onChange={(e) => setAgent(e.target.value as AgentKind)}>
-              {(Object.keys(AGENT_LABEL) as AgentKind[]).map((k) => (
-                <option key={k} value={k}>
-                  {AGENT_LABEL[k]}
-                </option>
-              ))}
-            </select>
+            {/* Claude y OpenCode se eligen con el modelo (un solo control); este selector solo
+                aparece para salir de un agente que el selector de modelo no cubre (Codex, en pausa). */}
+            {agent !== "claude" && agent !== "opencode" && (
+              <select className="ag-compose-pick" value={agent} aria-label="Agente" title="El agente queda fijo para el intento" onChange={(e) => setAgent(e.target.value as AgentKind)}>
+                {(Object.keys(AGENT_LABEL) as AgentKind[]).map((k) => (
+                  <option key={k} value={k}>
+                    {AGENT_LABEL[k]}
+                  </option>
+                ))}
+              </select>
+            )}
             {task && (
               <span className="ag-compose-chip" title="El intento queda asociado a esta tarea">
                 Tarea <code>{task}</code>
