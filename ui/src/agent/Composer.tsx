@@ -536,7 +536,7 @@ export function Composer({
                       : "Se envía en la conversación actual, con todo su contexto. Pulsa para empezar una nueva."
                   }
                 >
-                  <Sparkles size={11} /> {cleanContext.on ? "Contexto nuevo" : `Mismo contexto · ${Math.round(cleanContext.tokens / 1000)}k`}
+                  <Sparkles size={11} /> {cleanContext.on ? "Conversación nueva" : `Sigue la conversación · ${Math.round(cleanContext.tokens / 1000)}k`}
                 </button>
               )}
             </>
@@ -544,15 +544,15 @@ export function Composer({
         )}
         {(newMode ? agent : attempt?.agent) === "claude" ? (
           <span className="ag-mcp" title="Claude tiene las herramientas de tareas de Rascal (ver, crear, editar, cambiar estado, preparar intentos). Ningún otro servidor MCP: ni los tuyos ni los de plugins (--strict-mcp-config)">
-            <Plug size={11} /> MCP: Rascal
+            <Plug size={11} /> Herramientas: tareas de Rascal
           </span>
         ) : (newMode ? agent : attempt?.agent) === "opencode" ? (
           <span className="ag-mcp" title="OpenCode no tiene las herramientas de tareas de Rascal; carga los servidores MCP de su propia configuración (opencode.json)">
-            <Plug size={11} /> MCP: los de OpenCode
+            <Plug size={11} /> Herramientas: las de OpenCode
           </span>
         ) : (
           <span className="ag-mcp" title="Sin servidores MCP en los intentos">
-            <Plug size={11} /> Sin MCP
+            <Plug size={11} /> Sin herramientas extra
           </span>
         )}
         <span className="spacer" />

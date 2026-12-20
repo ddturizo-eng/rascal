@@ -462,7 +462,7 @@ function TurnMeter({ stats, sessionCost }: { stats: TurnStats; sessionCost: numb
   const ctx = stats.contextTokens;
   const win = stats.contextWindow;
   const lines = [
-    ctx != null && `Contexto: ${NUM.format(ctx)} tokens${win ? ` de ${NUM.format(win)}` : ""}`,
+    ctx != null && `Memoria ocupada (contexto): ${NUM.format(ctx)} tokens${win ? ` de ${NUM.format(win)}` : ""}. Cerca del 100 %, mejor una conversación nueva.`,
     stats.outputTokens != null && `Salida del turno: ${NUM.format(stats.outputTokens)} tokens`,
     stats.durationMs != null && `Duración: ${DEC.format(stats.durationMs / 1000)} s`,
     stats.costUsd != null && `Coste del turno: ${USD.format(stats.costUsd)} a precio de lista`,
@@ -473,7 +473,8 @@ function TurnMeter({ stats, sessionCost }: { stats: TurnStats; sessionCost: numb
   const pct = win ? (ctx / win) * 100 : null;
   return (
     <span className={`ag-usage ${pct != null && pct >= 80 ? "warn" : ""}`} title={lines.join("\n")}>
-      ctx {pct != null ? `${pct < 1 ? DEC.format(pct) : Math.round(pct)} %` : `${NUM.format(Math.round(ctx / 1000))} k`}
+      {/* «Memoria»: lo que el agente tiene presente; al llenarse, conviene una conversación nueva. */}
+      Memoria {pct != null ? `${pct < 1 ? DEC.format(pct) : Math.round(pct)} %` : `${NUM.format(Math.round(ctx / 1000))} k`}
     </span>
   );
 }

@@ -983,3 +983,5 @@ html:not([data-bg="mica"]) .titlebar .status { display: none; }
 .ag-compose-chip.ag-clean { padding: 1px 8px; border: 0; gap: 5px; font: inherit; cursor: pointer; }
 .ag-compose-chip.ag-clean.on { background: color-mix(in srgb, var(--s-success) 18%, transparent); color: var(--s-text-primary); }
 .ag-compose-chip.ag-clean:focus-visible { outline: none; box-shadow: var(--s-focus-ring); }
+/* Aviso de modelo gratuito junto a la sugerencia: legible, sin alarma. */
+.ag-suggest-warn { flex: none; padding-left: 6px; margin-left: 2px; border-left: 1px solid var(--s-border-subtle); color: var(--s-warning); white-space: nowrap; }

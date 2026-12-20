@@ -882,11 +882,11 @@ async function main() {
       await until("pedir en la sesión", `!!__e2e.btn('Pedir en la sesión', ${item})`);
       if (!(await page.eval(`!!${item}.querySelector('button[aria-label^="Copiar la tarea"]')`))) throw new Error("la tarea no tiene «Copiar»");
       await page.eval(`__e2e.click('Pedir en la sesión', ${item}), true`);
-      await until("chip de contexto nuevo", "document.querySelector('.ag-clean')?.getAttribute('aria-checked') === 'true' && document.querySelector('.ag-clean').textContent.includes('Contexto nuevo')");
+      await until("chip de contexto nuevo", "document.querySelector('.ag-clean')?.getAttribute('aria-checked') === 'true' && document.querySelector('.ag-clean').textContent.includes('Conversación nueva')");
       if (KEEP) await page.shot(join(tmp, "contexto-nuevo.png"));
       // Se puede desactivar y volver a activar.
       await page.eval("document.querySelector('.ag-clean').click(), true");
-      await until("mismo contexto", "document.querySelector('.ag-clean').textContent.includes('Mismo contexto · 90k')");
+      await until("mismo contexto", "document.querySelector('.ag-clean').textContent.includes('Sigue la conversación · 90k')");
       await page.eval("document.querySelector('.ag-clean').click(), true");
       await page.eval("__e2e.click('Enviar'), true");
       // Conversación nueva en el mismo intento: lo anterior ya no está y la petición sí.

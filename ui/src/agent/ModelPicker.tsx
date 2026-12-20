@@ -5,7 +5,7 @@ import { reloadProjects, type ClaudeOptions, type OpenCodeOptions } from "../pro
 import { useAgents, type AgentKind, type SessionView } from "./store";
 import { useCatalog } from "./catalog";
 import { effortAllowed } from "./models";
-import { matches, openCodeEntries } from "./opencode";
+import { isFree, matches, openCodeEntries } from "./opencode";
 import { knownName, recommend } from "./recommend";
 import { useModelSelection } from "./SessionPickers";
 import { useOpenCodeCatalog } from "./OpenCodePickers";
@@ -213,7 +213,7 @@ export function ModelPicker({
         hotkey="m"
         items={items}
         onPick={(v) => void apply(v)}
-        search={{ value: query, onChange: setQuery, placeholder: fixed ? "Buscar modelo" : "Buscar modelo (opus, deepseek, qwen coder, free…)" }}
+        search={{ value: query, onChange: setQuery, placeholder: fixed ? "Buscar modelo" : "Buscar modelo (opus, deepseek, qwen coder, gratis…)" }}
         footer={
           <div className="pk-foot">
             <span className={oc.status === "error" && agents.includes("opencode") ? "pk-foot-error" : undefined} title={[claudeCatalog.error, oc.error].filter(Boolean).join("\n") || undefined}>
@@ -240,8 +240,8 @@ export function ModelPicker({
         <button
           type="button"
           className="ag-suggest"
-          title={`Recomendado para «${rec!.label}»: ${suggest.why}\nFuentes: ${rec!.sources.map((s) => s.label).join("; ")}\nUn clic lo elige.`}
-          aria-label={`Usar el modelo recomendado: ${suggest.name}`}
+          title={`Recomendado para «${rec!.label}»: ${suggest.why}\nFuentes: ${rec!.sources.map((s) => s.label).join("; ")}${isFree(suggest.value) ? "\nGratuito: algunos proveedores pueden entrenar con lo que envías; no lo uses con código privado." : ""}\nUn clic lo elige.`}
+          aria-label={`Usar el modelo recomendado: ${suggest.name}${isFree(suggest.value) ? " (gratuito: puede usar tus datos)" : ""}`}
           disabled={locked}
           onClick={() => void apply(key(suggest.agent, suggest.value))}
         >
@@ -249,6 +249,8 @@ export function ModelPicker({
           <span>
             Sugerido: <strong>{suggest.name}</strong>
           </span>
+          {/* El riesgo se ve antes del clic, no solo en el detalle del menú. */}
+          {isFree(suggest.value) && <span className="ag-suggest-warn">puede usar tus datos</span>}
         </button>
       )}
     </>
