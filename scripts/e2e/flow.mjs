@@ -377,8 +377,10 @@ async function main() {
       await until("selectores visibles", `${has("Modo de permisos")} && ${has("Modelo")} && ${has("Esfuerzo")} && __e2e.value('Modo de permisos') === 'default'`);
       // La lista de modelos sale de `initialize` de la sesión abierta: nombre, id exacto y versiones aparte.
       const models = await page.eval("__e2e.options('Modelo')");
-      // Con el intento de Claude abierto, el selector común solo ofrece los de Claude.
-      if (models.map((m) => m.value).join("|") !== "claude:default|claude:sonnet|claude:claude-sim-legacy") throw new Error("modelos: " + JSON.stringify(models));
+      // Con el intento de Claude abierto, primero los de Claude; los de OpenCode salen como intento nuevo, bloqueados con la sesión viva.
+      if (models.slice(0, 3).map((m) => m.value).join("|") !== "claude:default|claude:sonnet|claude:claude-sim-legacy") throw new Error("modelos: " + JSON.stringify(models));
+      const others = models.slice(3);
+      if (!others.length || !others.every((m) => m.value.startsWith("opencode:") && m.disabled)) throw new Error("OpenCode en un intento de Claude: " + JSON.stringify(others));
       if (!models[0].text.includes("claude-sim-1") || !models[2].text.includes("sin esfuerzo")) throw new Error("detalle de modelos: " + JSON.stringify(models));
       await page.eval("__e2e.choose('Esfuerzo', 'high')");
       await until("esfuerzo en la sesión", `(async () => (await ${view}).effort === 'high')()`);
@@ -901,8 +903,10 @@ async function main() {
     await step("OpenCode: recomendación, selector común con búsqueda, intento nuevo, edición, permiso y respuesta", async () => {
       await page.eval("__e2e.click('Cerrar la sesión'), true");
       await until("sesión cerrada", "!!__e2e.btn('Intento nuevo') && !__e2e.btn('Intento nuevo').disabled");
-      await page.eval("__e2e.click('Intento nuevo'), true");
-      await until("modo intento nuevo", "document.querySelector('.ag-compose-bar')?.innerText.includes('Rama nueva desde')");
+      // Desde el intento de Claude (sin sesión), un modelo de OpenCode prepara un intento nuevo con él.
+      await until("OpenCode como intento nuevo", "(async () => { const { menu } = await __e2e.openMenu('Modelo'); return menu.innerText.includes('INTENTO NUEVO') && !menu.querySelector('[data-value=\"opencode:deepseek/deepseek-v4-pro\"]').getAttribute('aria-disabled'); })()");
+      await page.eval("__e2e.choose('Modelo', 'opencode:deepseek/deepseek-v4-pro')");
+      await until("modo intento nuevo", "document.querySelector('.ag-compose-bar')?.innerText.includes('Rama nueva desde') && document.querySelector('button[aria-label=\"Modelo\"]')?.dataset.value === 'opencode:deepseek/deepseek-v4-pro'");
       const agentSel = "document.querySelector('select[aria-label=\"Agente\"]').value";
       // Recomendación según la petición: un cambio mecánico propone el DeepSeek gratuito; un clic lo aplica y cambia el agente.
       await page.eval("__e2e.type(document.querySelector('.ag-compose textarea'), 'Renombra la función y formatea el archivo'), true");

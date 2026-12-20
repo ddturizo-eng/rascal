@@ -45,6 +45,7 @@ export function ModelPicker({
   savedOpenCode,
   draft,
   taskText,
+  newAttempt,
 }: {
   project: string;
   view: SessionView | undefined;
@@ -58,6 +59,8 @@ export function ModelPicker({
   draft: string;
   /** Título y criterio de la tarea del intento: se usan si el borrador no encaja en ningún tipo. */
   taskText: string;
+  /** Pasa a «intento nuevo»: elegir un modelo del otro agente en un intento abierto. `null` con la sesión viva. */
+  newAttempt: (() => void) | null;
 }) {
   const claudeView = view?.attempt?.agent === "claude" ? view : undefined;
   const openView = view?.attempt?.agent === "opencode" ? view : undefined;
@@ -75,7 +78,15 @@ export function ModelPicker({
 
   const ocLive = (openView?.state.state === "idle" || openView?.state.state === "running") && !!openView;
   const ocModel = (ocLive ? openView?.model : savedOpenCode.model) ?? "default";
-  const agents: ModelAgent[] = fixed ? (agent === "claude" || agent === "opencode" ? [agent] : []) : ["claude", "opencode"];
+  // Con un intento abierto su agente no cambia: el otro sale igual, pero como intento nuevo.
+  const own: ModelAgent | null = agent === "claude" || agent === "opencode" ? agent : null;
+  const agents: ModelAgent[] = ["claude", "opencode"];
+  const other = (a: ModelAgent) => fixed && a !== own;
+  const otherGroup = (a: ModelAgent, g: string) => (other(a) ? `${g} · intento nuevo` : g);
+  const otherItem = (a: ModelAgent) =>
+    other(a)
+      ? { disabled: !newAttempt, reason: "Cierra la sesión para empezar un intento nuevo con este modelo" }
+      : {};
   const value = agent === "opencode" ? key("opencode", ocModel) : key("claude", claude.model);
 
   const rec = useMemo(() => {
@@ -92,8 +103,9 @@ export function ModelPicker({
         value: REC + key(p.agent, p.value),
         label: p.name,
         meta: p.agent === "claude" ? "Claude Code" : p.value,
-        detail: p.why,
+        detail: other(p.agent) ? `Intento nuevo. ${p.why}` : p.why,
         group: `Recomendado para «${rec.label}»`,
+        ...otherItem(p.agent),
       });
     }
   }
@@ -105,33 +117,35 @@ export function ModelPicker({
         label: m.label || m.value,
         detail: m.description || undefined,
         meta: m.resolved && m.resolved !== m.value ? m.resolved : m.kind === "pinned" ? m.value : undefined,
-        group: "Claude Code",
+        group: otherGroup("claude", "Claude Code"),
         badges: [
           ...(m.unavailable ? [{ text: "no disponible", tone: "warn" as const }] : []),
           ...(m.effortLevels && !m.effortLevels.length ? [{ text: "sin esfuerzo", tone: "muted" as const }] : []),
         ],
         disabled: m.unavailable && m.value !== claude.model,
         reason: "Tu cuenta no ofrece este modelo",
+        ...otherItem("claude"),
       });
     }
   }
   if (agents.includes("opencode")) {
-    if (!query) items.push({ value: key("opencode", "default"), label: "El de tu configuración", detail: "El modelo por defecto de OpenCode (opencode.json)", group: "OpenCode" });
+    if (!query) items.push({ value: key("opencode", "default"), label: "El de tu configuración", detail: "El modelo por defecto de OpenCode (opencode.json)", group: otherGroup("opencode", "OpenCode"), ...otherItem("opencode") });
     if (oc.status === "error" && !oc.models.length && !query) {
-      items.push({ value: key("opencode", "-"), label: "OpenCode no responde", group: "OpenCode", disabled: true, reason: oc.error ?? "Sin catálogo" });
+      items.push({ value: key("opencode", "-"), label: "OpenCode no responde", group: otherGroup("opencode", "OpenCode"), disabled: true, reason: oc.error ?? "Sin catálogo" });
     }
     for (const e of ocEntries) {
       items.push({
         value: key("opencode", e.value),
         label: e.name,
         meta: e.group === "Recientes" ? e.provider : undefined,
-        group: `OpenCode · ${e.group}`,
+        group: otherGroup("opencode", `OpenCode · ${e.group}`),
         badges: e.free ? [{ text: "gratis", tone: "ok" }] : undefined,
         detail: e.free ? "Gratuito: con límites de uso; algunos proveedores pueden entrenar con lo que envías" : undefined,
+        ...otherItem("opencode"),
       });
     }
     if (ocModel !== "default" && !items.some((i) => i.value === key("opencode", ocModel)) && !query) {
-      items.push({ value: key("opencode", ocModel), label: ocModel, group: "OpenCode · Elegido" });
+      items.push({ value: key("opencode", ocModel), label: ocModel, group: otherGroup("opencode", "OpenCode · Elegido"), ...otherItem("opencode") });
     }
   }
 
@@ -140,7 +154,11 @@ export function ModelPicker({
     setQuery("");
     setBusy(true);
     try {
-      if (!fixed && a !== agent) setAgent(a);
+      if (a !== agent) {
+        // En un intento abierto, el otro agente es un intento nuevo con ese modelo.
+        if (fixed) newAttempt?.();
+        setAgent(a);
+      }
       if (a === "claude") {
         const { setModel, setEffort } = useAgents.getState();
         await setModel(project, model === "default" ? null : model);
@@ -161,8 +179,9 @@ export function ModelPicker({
     }
   };
 
-  const top = rec?.picks[0];
-  const suggest = top && value !== key(top.agent, top.value) && !rec.picks.some((p) => key(p.agent, p.value) === value) ? top : null;
+  // El chip no cambia de intento por sorpresa: en uno abierto, solo sugiere modelos de su agente.
+  const top = rec?.picks.find((p) => !other(p.agent));
+  const suggest = top && value !== key(top.agent, top.value) && !rec!.picks.some((p) => key(p.agent, p.value) === value) ? top : null;
 
   const shown =
     agent === "opencode"

@@ -736,6 +736,7 @@ export function AgentPanel() {
       savedOpenCode={savedOpenCode}
       draft={draft}
       taskText={taskText}
+      newAttempt={open ? null : startNew}
     />
   ) : null;
 
