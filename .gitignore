@@ -9,6 +9,8 @@ src-tauri/gen/
 
 # Ajustes locales de Claude Code (el hook del detector de impeccable vive aquí, solo en esta máquina)
 .claude/settings.local.json
-# Binario del detector de impeccable (17 MB): el lanzador lo descarga si falta
-.claude/skills/impeccable/scripts/bin/
+# Skill impeccable (auditoría de UI, copiada de averyn-web): herramienta local, no parte de
+# Rascal. Su JS empaquetado (live-browser.js, 547 KB) hacía de JavaScript el lenguaje principal
+# del repo en GitHub.
+.claude/skills/impeccable/
 .impeccable/config.local.json
