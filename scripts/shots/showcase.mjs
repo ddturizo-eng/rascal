@@ -22,6 +22,8 @@ const PROJECT = "recetario";
 const WIDTH = 1600;
 const HEIGHT = 1000;
 const TURN_TIMEOUT = 10 * 60_000;
+// Modelo de OpenCode para su captura (`proveedor/modelo`, p. ej. openai/gpt-5.4-mini); sin él, uno gratuito.
+const WANT_MODEL = process.env.RASCAL_SHOTS_OPENCODE_MODEL || null;
 const OUT = join(ROOT, "docs", "screenshots");
 const RAW = join(OUT, "raw");
 // Una parte concreta: `pnpm shots -- --solo opencode,design` (para repetir una captura).
@@ -44,7 +46,7 @@ async function main() {
   if (await portOpen(CDP_PORT)) throw new Error(`el puerto ${CDP_PORT} está ocupado`);
   if (!sideBySide && debugAppRunning()) sideBySide = true;
 
-  const stamp = new Date().toISOString().slice(0, 16).replace(/[-:T]/g, "");
+  const stamp = new Date().toISOString().slice(0, 19).replace(/[-:T]/g, "");
   const lab = join(homedir(), ".rascal-lab", `showcase-${stamp}`);
   const data = join(lab, "data");
   const worktrees = join(lab, "worktrees");
@@ -167,6 +169,7 @@ async function main() {
       await until("tarea creada", "!document.querySelector('.tk-form')");
     };
     const startTask = async (key) => {
+      await until(`${key} en Tareas`, `!!__e2e.task(${js(key)})`, 30_000);
       await page.eval(`__e2e.task(${js(key)}).querySelector('.tk-row').click(), true`);
       await until(`detalle de ${key}`, `!!__e2e.btn('Empezar', __e2e.task(${js(key)}))`);
       await page.eval(`__e2e.click('Empezar', __e2e.task(${js(key)})), true`);
@@ -232,11 +235,24 @@ async function main() {
       await startTask("REC-2");
       await page.eval("__e2e.openMenu('Modelo'), true");
       await until("menú de modelos", "!!document.querySelector('[role=\"menu\"][aria-label=\"Modelo\"]')");
+      // Con cientos de modelos el menú sin filtrar solo pinta los primeros: se busca «free», que
+      // además enseña la búsqueda y las marcas de gratis. `opencode models` tarda unos segundos.
+      await until("catálogo de OpenCode", "!!document.querySelector('[role=\"menu\"][aria-label=\"Modelo\"] [data-value^=\"opencode:\"]')", 90_000).catch(() => {});
+      await page.eval(`__e2e.type(document.querySelector('[role="menu"][aria-label="Modelo"] input'), ${js(WANT_MODEL ? WANT_MODEL.split("/").pop() : "free")}), true`);
+      await until(
+        "modelos gratuitos",
+        "[...document.querySelectorAll('[role=\"menu\"][aria-label=\"Modelo\"] [role=\"menuitemradio\"]')].some((i) => /^(rec:)?opencode:.+free/.test(i.dataset.value))",
+        30_000,
+      ).catch(() => log("sin modelos gratuitos de OpenCode en el catálogo"));
+      await page.eval("document.querySelector('[role=\"menu\"][aria-label=\"Modelo\"]').scrollTop = 0, true");
       await sleep(800);
       await shot("07-modelos", "Un selector para Claude Code y OpenCode, con la recomendación para la tarea");
       const options = await page.eval("[...document.querySelector('[role=\"menu\"][aria-label=\"Modelo\"]').querySelectorAll('[role=\"menuitemradio\"]')].map((i) => ({ value: i.dataset.value, disabled: i.getAttribute('aria-disabled') === 'true' }))");
       await page.eval("document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })), document.querySelector('button[data-picker=\"Modelo\"]').getAttribute('aria-expanded') === 'true' && document.querySelector('button[data-picker=\"Modelo\"]').click(), true");
-      const pick = options.find((o) => !o.disabled && o.value.startsWith("rec:opencode:")) ?? options.find((o) => !o.disabled && o.value.startsWith("opencode:") && /free/.test(o.value)) ?? options.find((o) => !o.disabled && o.value.startsWith("opencode:"));
+      // Un modelo gratuito: no depende de credenciales de un proveedor de pago en tu OpenCode.
+      // Primero los de OpenCode Zen (`opencode/…-free`), que no piden credenciales de otro proveedor.
+      const free = options.filter((o) => !o.disabled && /^(rec:)?opencode:.+free/.test(o.value));
+      const pick = WANT_MODEL ? options.find((o) => !o.disabled && o.value.endsWith(`opencode:${WANT_MODEL}`)) : free.find((o) => /opencode:opencode\/deepseek/.test(o.value)) ?? free.find((o) => /opencode:opencode\//.test(o.value)) ?? free[0];
       if (!pick) {
         log("sin modelos de OpenCode: se salta");
       } else {
@@ -292,7 +308,8 @@ async function main() {
   }
 
   // WebP para el README: más ligeras que PNG con la misma nitidez.
-  for (const name of shots) {
+  // Todas las de raw (también las de pasadas anteriores con --solo), menos la del fallo.
+  for (const name of readdirSync(RAW).filter((f) => f.endsWith(".png") && f !== "fallo.png").map((f) => f.slice(0, -4))) {
     const png = join(RAW, `${name}.png`);
     const webp = join(OUT, `${name}.webp`);
     try {
