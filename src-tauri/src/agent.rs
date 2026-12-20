@@ -20,6 +20,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::Duration;
 
+use rascal_core::opencode::OpenCodeOptions;
 use rascal_core::adapter::{self, Account, AgentItem, AgentKind, AgentSession, ApprovalPrompt, CancelOutcome, ClaudeMode, ClaudeOptions, Decision, Limits, ModelChoice, OpenSpec, TurnStats};
 use rascal_core::attempt::{Attempt, AttemptState, Attempts, NewAttempt};
 use rascal_core::git::{FilePair, Review};
@@ -519,11 +520,13 @@ fn open_session(app: &AppHandle, agents: &Agents, project: &str, mode: Mode, att
         }
     };
     let claude = claude_options(app, &project);
+    let opencode = opencode_options(app, &project);
     let spec = OpenSpec {
         cwd: attempt.worktree.clone(),
         ledger: Some(store.ledger_path(attempt.id)),
         resume: if mode == Mode::Resume { attempt.session_ref.clone() } else { None },
         claude: claude.clone(),
+        opencode: opencode.clone(),
         // Claude ve y gestiona las tareas del proyecto (servidor MCP de Rascal).
         tools: (kind == AgentKind::Claude).then(|| rascal_core::host::Tools(Arc::new(crate::task_tools::TaskTools::new(app.clone(), project.clone(), attempt.id)))),
     };
@@ -559,9 +562,10 @@ fn open_session(app: &AppHandle, agents: &Agents, project: &str, mode: Mode, att
         s.sandbox_noted = false;
         let claude_session = kind == AgentKind::Claude;
         s.view.mode = claude_session.then_some(claude.permission_mode);
-        s.view.model = if claude_session { claude.model.clone() } else { None };
+        let opencode_session = kind == AgentKind::OpenCode;
+        s.view.model = if claude_session { claude.model.clone() } else if opencode_session { opencode.model.clone() } else { None };
         s.view.models = server.models();
-        s.view.effort = if claude_session { claude.effort.clone() } else { None };
+        s.view.effort = if claude_session { claude.effort.clone() } else if opencode_session { opencode.effort.clone() } else { None };
         s.push(notice(&match opened.resumed {
             Some(true) => format!("{label} reanudó la conversación del intento {}: conserva el contexto.", attempt.name),
             Some(false) => format!("No se pudo reanudar la conversación: {label} empieza sin el contexto anterior."),
@@ -573,6 +577,10 @@ fn open_session(app: &AppHandle, agents: &Agents, project: &str, mode: Mode, att
             if cfg!(windows) {
                 s.push(notice("Claude Code no tiene sandbox en Windows: cada comando que apruebes corre con tus permisos. Rascal lo contiene en un Job Object para poder detenerlo."));
             }
+        }
+        if kind == AgentKind::OpenCode {
+            let model = opencode.model.as_deref().unwrap_or("el modelo de tu configuración de OpenCode");
+            s.push(notice(&format!("OpenCode con {model}: edita el worktree sin preguntar; los comandos, la web y los archivos fuera del worktree piden permiso. No tiene sandbox: Rascal contiene sus procesos en un Job Object.")));
         }
     });
     let app2 = app.clone();
@@ -729,6 +737,7 @@ pub fn agent_account(agent: String) -> Result<Account, String> {
     match AgentKind::parse(&agent)? {
         AgentKind::Claude => adapter::claude_account(),
         AgentKind::Codex => Err("el estado de la cuenta de Codex no está disponible".into()),
+        AgentKind::OpenCode => Err("OpenCode usa las claves de sus proveedores (`opencode auth list`): no hay una cuenta que mostrar".into()),
     }
 }
 
@@ -869,6 +878,62 @@ pub fn agent_set_model(app: AppHandle, agents: State<'_, Agents>, project: Strin
 pub fn claude_catalog(app: AppHandle, project: String) -> Result<adapter::ClaudeCatalog, String> {
     let root = project_root(&app, &project)?;
     adapter::claude_catalog(&root, &claude_options(&app, &project))
+}
+
+/// Opciones de OpenCode guardadas del proyecto.
+fn opencode_options(app: &AppHandle, project: &str) -> OpenCodeOptions {
+    crate::load_projects(app).ok().and_then(|ps| ps.into_iter().find(|p| p.id == project)).and_then(|p| p.opencode).unwrap_or_default()
+}
+
+/// La sesión abierta de OpenCode del proyecto, si la hay.
+fn opencode_server(agents: &Agents, project: &str) -> Option<Arc<dyn AgentSession>> {
+    agents.sessions.lock().unwrap().get(project).and_then(|s| s.server.clone()).filter(|s| s.kind() == AgentKind::OpenCode)
+}
+
+/// Modelos configurados en OpenCode (`opencode models`): sin abrir sesión ni gastar tokens.
+#[tauri::command(async)]
+pub fn opencode_catalog() -> Result<Vec<String>, String> {
+    rascal_core::opencode::opencode_models()
+}
+
+/// Cambia el modelo de OpenCode: en la sesión abierta (desde el turno siguiente) y en el proyecto.
+#[tauri::command(async)]
+pub fn opencode_set_model(app: AppHandle, agents: State<'_, Agents>, project: String, model: Option<String>) -> Result<(), String> {
+    let model = model.map(|m| m.trim().to_string()).filter(|m| !m.is_empty() && m != "default");
+    if let Some(server) = opencode_server(&agents, &project) {
+        server.set_model(model.as_deref())?;
+        agents.update(&project, |s| {
+            s.view.model = model.clone();
+            s.push(notice(&match &model {
+                Some(m) => format!("OpenCode usará {m} desde el próximo mensaje."),
+                None => "El modelo de tu configuración vale desde la próxima sesión; esta sigue con el actual.".into(),
+            }));
+        });
+    }
+    let mut opts = opencode_options(&app, &project);
+    opts.model = model;
+    crate::save_opencode_options(&app, &project, &opts)
+}
+
+/// Cambia el esfuerzo de OpenCode: en la sesión abierta (desde el turno siguiente) y en el proyecto.
+#[tauri::command(async)]
+pub fn opencode_set_effort(app: AppHandle, agents: State<'_, Agents>, project: String, effort: Option<String>) -> Result<(), String> {
+    let effort = effort.map(|e| e.trim().to_ascii_lowercase()).filter(|e| !e.is_empty() && e != "default");
+    if let Some(e) = &effort {
+        if !rascal_core::opencode::OPENCODE_EFFORTS.contains(&e.as_str()) {
+            return Err(format!("esfuerzo desconocido para OpenCode: {e}"));
+        }
+    }
+    if let Some(server) = opencode_server(&agents, &project) {
+        server.set_effort(effort.as_deref())?;
+        agents.update(&project, |s| {
+            s.view.effort = effort.clone();
+            s.push(notice(&format!("Esfuerzo {} desde el próximo mensaje.", effort.as_deref().map(effort_label).unwrap_or("por defecto"))));
+        });
+    }
+    let mut opts = opencode_options(&app, &project);
+    opts.effort = effort;
+    crate::save_opencode_options(&app, &project, &opts)
 }
 
 /// Cambia el esfuerzo de Claude: en la sesión abierta (desde el turno siguiente) y en el proyecto.

@@ -299,6 +299,11 @@ impl AppServer {
         self.send(&json!({ "id": id, "result": result }))
     }
 
+    /// Responde a una solicitud del servidor con un error JSON-RPC.
+    pub fn respond_error(&self, id: &Value, code: i64, message: &str) -> Result<(), String> {
+        self.send(&json!({ "id": id, "error": { "code": code, "message": message } }))
+    }
+
     /// Responde una aprobación. Rechaza decisiones que el servidor no ofreció.
     pub fn decide(&self, req: &ApprovalRequest, decision: Decision) -> Result<(), String> {
         if !req.offers(decision) {

@@ -17,7 +17,8 @@ export const AGENT_KEY = "rascal.agent.kind";
 
 export function preferredAgent(): AgentKind {
   try {
-    return localStorage.getItem(AGENT_KEY) === "codex" ? "codex" : "claude";
+    const kind = localStorage.getItem(AGENT_KEY);
+    return kind === "codex" || kind === "opencode" ? kind : "claude";
   } catch {
     return "claude";
   }
@@ -509,6 +510,10 @@ export function Composer({
         {(newMode ? agent : attempt?.agent) === "claude" ? (
           <span className="ag-mcp" title="Claude tiene las herramientas de tareas de Rascal (ver, crear, editar, cambiar estado, preparar intentos). Ningún otro servidor MCP: ni los tuyos ni los de plugins (--strict-mcp-config)">
             <Plug size={11} /> MCP: Rascal
+          </span>
+        ) : (newMode ? agent : attempt?.agent) === "opencode" ? (
+          <span className="ag-mcp" title="OpenCode no tiene las herramientas de tareas de Rascal; carga los servidores MCP de su propia configuración (opencode.json)">
+            <Plug size={11} /> MCP: los de OpenCode
           </span>
         ) : (
           <span className="ag-mcp" title="Sin servidores MCP en los intentos">

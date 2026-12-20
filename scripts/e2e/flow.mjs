@@ -196,6 +196,7 @@ async function main() {
     RASCAL_WORKTREES: worktrees,
     RASCAL_CLAUDE: join(HERE, "fake-claude.cmd"),
     RASCAL_CLAUDE_PROJECTS: join(tmp, "claude-projects"),
+    RASCAL_OPENCODE: join(HERE, "fake-opencode.cmd"),
     RASCAL_NOTIFY_LOG: notifyLog,
     RASCAL_EDITOR: join(HERE, "fake-editor.cmd"),
     E2E_EDITOR_LOG: editorLog,
@@ -376,7 +377,8 @@ async function main() {
       await until("selectores visibles", `${has("Modo de permisos")} && ${has("Modelo")} && ${has("Esfuerzo")} && __e2e.value('Modo de permisos') === 'default'`);
       // La lista de modelos sale de `initialize` de la sesión abierta: nombre, id exacto y versiones aparte.
       const models = await page.eval("__e2e.options('Modelo')");
-      if (models.map((m) => m.value).join("|") !== "default|sonnet|claude-sim-legacy") throw new Error("modelos: " + JSON.stringify(models));
+      // Con el intento de Claude abierto, el selector común solo ofrece los de Claude.
+      if (models.map((m) => m.value).join("|") !== "claude:default|claude:sonnet|claude:claude-sim-legacy") throw new Error("modelos: " + JSON.stringify(models));
       if (!models[0].text.includes("claude-sim-1") || !models[2].text.includes("sin esfuerzo")) throw new Error("detalle de modelos: " + JSON.stringify(models));
       await page.eval("__e2e.choose('Esfuerzo', 'high')");
       await until("esfuerzo en la sesión", `(async () => (await ${view}).effort === 'high')()`);
@@ -384,7 +386,7 @@ async function main() {
       await page.eval("__e2e.choose('Modo de permisos', 'plan')");
       await until("modo Plan en la sesión", `(async () => (await ${view}).mode === 'plan')()`);
       await until("aviso de modo", "__e2e.rows().some((r) => r.includes('Claude pasa a modo Plan.'))");
-      await page.eval("__e2e.choose('Modelo', 'sonnet')");
+      await page.eval("__e2e.choose('Modelo', 'claude:sonnet')");
       await until("modelo en la sesión", `(async () => (await ${view}).model === 'sonnet')()`);
       // Sonnet simulado no tiene «Muy alto»: el nivel sale deshabilitado.
       const efforts = await page.eval("__e2e.options('Esfuerzo')");
@@ -402,13 +404,13 @@ async function main() {
       const saved = await page.eval("(async () => (await window.__TAURI_INTERNALS__.invoke('projects_list')).find((p) => p.id === 'e2e').claude)()");
       if (saved?.permissionMode !== "bypassPermissions" || saved?.model !== "sonnet" || saved?.effort !== "high") throw new Error("no se guardó en el proyecto: " + JSON.stringify(saved));
       // Un modelo sin esfuerzo invalida el nivel elegido: vuelve al de la configuración.
-      await page.eval("__e2e.choose('Modelo', 'claude-sim-legacy')");
+      await page.eval("__e2e.choose('Modelo', 'claude:claude-sim-legacy')");
       await until("esfuerzo invalidado", `(async () => { const v = await ${view}; return v.model === 'claude-sim-legacy' && v.effort === null; })()`);
       await until("aviso de esfuerzo invalidado", "__e2e.rows().some((r) => r.includes('no admite ese esfuerzo'))");
       const legacy = await page.eval("(async () => (await window.__TAURI_INTERNALS__.invoke('projects_list')).find((p) => p.id === 'e2e').claude)()");
       if (legacy?.effort) throw new Error("el esfuerzo invalidado sigue guardado: " + JSON.stringify(legacy));
       await page.eval("__e2e.choose('Modo de permisos', 'default')");
-      await page.eval("__e2e.choose('Modelo', 'default')");
+      await page.eval("__e2e.choose('Modelo', 'claude:default')");
       await until("de vuelta a Manual, modelo y esfuerzo por defecto", `(async () => { const v = await ${view}; return v.mode === 'default' && v.model === null && v.effort === null; })()`);
       // Catálogo sin sesión: la orden responde con la lista de la cuenta (simulada).
       const catalog = await page.eval("(async () => (await window.__TAURI_INTERNALS__.invoke('claude_catalog', { project: 'e2e' })).models.map((m) => m.value + ':' + m.effortLevels.length).join('|'))()");
@@ -894,6 +896,54 @@ async function main() {
       await until("conversación nueva", "__e2e.state() === 'Lista' && __e2e.rows().some((r) => r.includes('Contexto cargado.'))", 30_000);
       const rows = await page.eval("__e2e.rows().join('\\n')");
       if (rows.includes("reanudó la conversación") || rows.includes("Conversación guardada.")) throw new Error("reanudó la conversación fría:\n" + rows);
+    });
+
+    await step("OpenCode: recomendación, selector común con búsqueda, intento nuevo, edición, permiso y respuesta", async () => {
+      await page.eval("__e2e.click('Cerrar la sesión'), true");
+      await until("sesión cerrada", "!!__e2e.btn('Intento nuevo') && !__e2e.btn('Intento nuevo').disabled");
+      await page.eval("__e2e.click('Intento nuevo'), true");
+      await until("modo intento nuevo", "document.querySelector('.ag-compose-bar')?.innerText.includes('Rama nueva desde')");
+      const agentSel = "document.querySelector('select[aria-label=\"Agente\"]').value";
+      // Recomendación según la petición: un cambio mecánico propone el DeepSeek gratuito; un clic lo aplica y cambia el agente.
+      await page.eval("__e2e.type(document.querySelector('.ag-compose textarea'), 'Renombra la función y formatea el archivo'), true");
+      await until("recomendación", "document.querySelector('.ag-suggest')?.innerText.includes('DeepSeek V4.1 Flash (gratis)')");
+      if (KEEP) {
+        await page.eval("__e2e.openMenu('Modelo').then(() => true)");
+        await page.shot(join(tmp, "modelos-recomendados.png"));
+        await page.eval("document.querySelector('button[aria-label=\"Modelo\"]').click(), true");
+      }
+      await page.eval("document.querySelector('.ag-suggest').click(), true");
+      await until("agente y modelo recomendados", `${agentSel} === 'opencode' && document.querySelector('button[aria-label="Modelo"]')?.dataset.value === 'opencode:opencode/deepseek-v4.1-flash-free' && !document.querySelector('.ag-suggest')`);
+      await until("MCP de OpenCode", "document.querySelector('.ag-mcp')?.textContent.includes('OpenCode')");
+      // Selector común: Claude Code y OpenCode por proveedor, los recomendados arriba, sin embeddings.
+      await until("selector común", "(async () => { const { menu } = await __e2e.openMenu('Modelo'); const t = menu.innerText; return t.includes('6 modelos de OpenCode') && t.includes('CLAUDE CODE') && t.includes('OPENCODE · DEEPSEEK') && t.includes('RECOMENDADO PARA') && !t.includes('embedding') && t.includes('gratis'); })()");
+      await page.eval(`(() => {
+        const box = document.querySelector('[role="menu"][aria-label="Modelo"] .pk-search');
+        if (document.activeElement !== box) throw new Error('la búsqueda no tiene el foco');
+        __e2e.type(box, 'qwen coder');
+        return true;
+      })()`);
+      await until("filtrado", "[...document.querySelectorAll('[role=\"menu\"][aria-label=\"Modelo\"] [role=\"menuitemradio\"]')].map((i) => i.dataset.value).join() === 'opencode:openrouter/qwen/qwen3-coder'");
+      if (KEEP) await page.shot(join(tmp, "opencode-modelos.png"));
+      await page.eval("document.querySelector('[role=\"menu\"][aria-label=\"Modelo\"] .pk-search').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })), true");
+      await until("modelo guardado", "document.querySelector('button[aria-label=\"Modelo\"]')?.dataset.value === 'opencode:openrouter/qwen/qwen3-coder'");
+      const saved = await page.eval("(async () => (await window.__TAURI_INTERNALS__.invoke('projects_list')).find((p) => p.id === 'e2e').opencode)()");
+      if (saved?.model !== "openrouter/qwen/qwen3-coder") throw new Error("modelo de OpenCode no guardado: " + JSON.stringify(saved));
+      await page.eval("__e2e.type(document.querySelector('.ag-compose textarea'), 'Crea opencode.txt'), true");
+      await sleep(100);
+      await page.eval("__e2e.click('Enviar'), true");
+      const title = await until("permiso del comando", "document.querySelector('.ag-approval .ag-approval-title')?.textContent");
+      if (!title.includes("OpenCode pide ejecutar un comando")) throw new Error("título inesperado: " + title);
+      if (!(await page.eval("document.querySelector('.ag-approval').innerText.includes('git status --short')"))) throw new Error("el permiso no muestra el comando");
+      await page.eval("__e2e.click('Permitir una vez', document.querySelector('.ag-approval')), true");
+      await until("respuesta con el modelo elegido", "__e2e.state() === 'Lista' && __e2e.rows().some((r) => r.includes('Hecho con openrouter/qwen/qwen3-coder: creé opencode.txt y git status lo muestra'))", 30_000);
+      // El mensaje del usuario va antes que lo que el agente hizo con él.
+      const order = await page.eval("(() => { const r = __e2e.rows(); return [r.findIndex((t) => t.includes('Crea opencode.txt')), r.findIndex((t) => t.includes('Editó opencode.txt'))]; })()");
+      if (!(order[0] >= 0 && order[1] > order[0])) throw new Error("orden de la conversación: " + JSON.stringify(order));
+      const a = await page.eval("(async () => (await window.__TAURI_INTERNALS__.invoke('attempt_list', { project: 'e2e' }))[0])()");
+      if (a.agent !== "opencode" || !a.sessionRef?.startsWith("ses_")) throw new Error("intento: " + JSON.stringify({ agent: a.agent, ref: a.sessionRef }));
+      if (!existsSync(join(a.worktree, "opencode.txt"))) throw new Error("OpenCode no escribió en el worktree del intento");
+      if (KEEP) await page.shot(join(tmp, "opencode.png"));
     });
 
     await step("navegación en su ancho mínimo: la pestaña se ve entera", async () => {

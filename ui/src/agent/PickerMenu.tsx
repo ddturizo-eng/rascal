@@ -35,6 +35,7 @@ export function PickerMenu({
   hotkey,
   header,
   footer,
+  search,
 }: {
   /** Nombre accesible del botón (y del menú). */
   label: string;
@@ -51,10 +52,15 @@ export function PickerMenu({
   hotkey?: string;
   header?: ReactNode;
   footer?: ReactNode;
+  /** Caja de búsqueda arriba del menú: recibe el foco al abrir; ↓ baja a la lista e Intro elige la primera. */
+  search?: { value: string; onChange: (value: string) => void; placeholder: string };
 }) {
   const [open, setOpen] = useState(false);
   const [focus, setFocus] = useState(0);
+  // Con búsqueda, el foco empieza en la caja y pasa a la lista con ↓.
+  const [inList, setInList] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const id = useId();
   const enabled = items.map((it, i) => (it.disabled ? -1 : i)).filter((i) => i >= 0);
@@ -63,6 +69,7 @@ export function PickerMenu({
     if (disabled) return;
     const cur = items.findIndex((it) => it.value === value);
     setFocus(cur >= 0 && !items[cur].disabled ? cur : (enabled[0] ?? 0));
+    setInList(false);
     setOpen(true);
   };
 
@@ -89,8 +96,10 @@ export function PickerMenu({
   });
 
   useEffect(() => {
-    if (open) listRef.current?.querySelector<HTMLElement>(`[data-index="${focus}"]`)?.focus();
-  }, [open, focus]);
+    if (!open) return;
+    if (search && !inList) searchRef.current?.focus();
+    else listRef.current?.querySelector<HTMLElement>(`[data-index="${focus}"]`)?.focus();
+  }, [open, focus, inList]);
 
   const pick = (it: PickerItem) => {
     if (it.disabled) return;
@@ -132,7 +141,31 @@ export function PickerMenu({
         <ChevronDown size={11} className="pk-caret" />
       </button>
       {open && (
-        <div className="pk-menu" role="menu" id={id} aria-label={label} ref={listRef} onKeyDown={onKeyDown}>
+        <div className={`pk-menu${search ? " wide" : ""}`} role="menu" id={id} aria-label={label} ref={listRef} onKeyDown={onKeyDown}>
+          {search && (
+            <input
+              ref={searchRef}
+              className="pk-search"
+              type="search"
+              aria-label={search.placeholder}
+              placeholder={search.placeholder}
+              value={search.value}
+              onChange={(e) => search.onChange(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "ArrowDown" && enabled.length) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setFocus(enabled[0]);
+                  setInList(true);
+                } else if (e.key === "Enter" && enabled.length) {
+                  e.preventDefault();
+                  pick(items[enabled[0]]);
+                } else if (e.key === "ArrowUp") {
+                  e.stopPropagation();
+                }
+              }}
+            />
+          )}
           {header}
           {items.map((it, i) => {
             const heading = it.group !== lastGroup && it.group ? it.group : null;

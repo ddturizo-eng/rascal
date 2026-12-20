@@ -49,6 +49,9 @@ struct Project {
     /// Perfil y modo de permisos de Claude Code. Sin él: aislado y `default`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     claude: Option<rascal_core::adapter::ClaudeOptions>,
+    /// Modelo y esfuerzo de OpenCode. Sin él: los de la configuración de OpenCode.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    opencode: Option<rascal_core::opencode::OpenCodeOptions>,
 }
 
 /// Último scrollback serializado por xterm para cada panel. Se escribe en disco al
@@ -182,7 +185,7 @@ fn load_projects(app: &AppHandle) -> Result<Vec<Project>, String> {
     if let Ok(raw) = std::fs::read_to_string(&path) {
         return serde_json::from_str(&raw).map_err(|e| format!("{}: {e}", path.display()));
     }
-    let seed = vec![Project { id: "rascal".into(), name: "Rascal".into(), root: repo_root(), shell: None, services: vec![], check: None, claude: None }];
+    let seed = vec![Project { id: "rascal".into(), name: "Rascal".into(), root: repo_root(), shell: None, services: vec![], check: None, claude: None, opencode: None }];
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
@@ -195,6 +198,10 @@ fn load_projects(app: &AppHandle) -> Result<Vec<Project>, String> {
 #[tauri::command]
 fn project_set_claude(app: AppHandle, project: String, options: rascal_core::adapter::ClaudeOptions) -> Result<(), String> {
     save_claude_options(&app, &project, &options)
+}
+
+pub(crate) fn save_opencode_options(app: &AppHandle, project: &str, options: &rascal_core::opencode::OpenCodeOptions) -> Result<(), String> {
+    set_project_key(app, project, "opencode", Some(serde_json::to_value(options).map_err(|e| e.to_string())?))
 }
 
 pub(crate) fn save_claude_options(app: &AppHandle, project: &str, options: &rascal_core::adapter::ClaudeOptions) -> Result<(), String> {
@@ -283,7 +290,7 @@ fn project_add(app: AppHandle, agents: State<'_, agent::Agents>, path: String, n
             })
     };
     let id = new_id(&name, taken);
-    let project = Project { id, name, root: root.to_string_lossy().into_owned(), shell: None, services: vec![], check: None, claude: None };
+    let project = Project { id, name, root: root.to_string_lossy().into_owned(), shell: None, services: vec![], check: None, claude: None, opencode: None };
     let (file, mut doc) = read_projects_doc(&app)?;
     doc.as_array_mut().ok_or("projects.json no es una lista")?.push(serde_json::to_value(&project).map_err(|e| e.to_string())?);
     write_projects_doc(&file, &doc)?;
@@ -487,6 +494,9 @@ pub fn run() {
             agent::agent_set_model,
             agent::agent_set_effort,
             agent::claude_catalog,
+            agent::opencode_catalog,
+            agent::opencode_set_model,
+            agent::opencode_set_effort,
             agent::attempt_list,
             agent::attempt_select,
             agent::attempt_review,

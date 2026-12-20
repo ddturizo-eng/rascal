@@ -14,7 +14,7 @@ export type AgentState =
   | { state: "failed"; error: string }
   | { state: "blocked"; reason: string };
 
-export type AgentKind = "codex" | "claude";
+export type AgentKind = "codex" | "claude" | "opencode";
 
 /** Pedido de trabajar una tarea, de Tareas al compositor. `fresh`: en un intento nuevo. */
 export interface TaskAsk {
@@ -24,7 +24,7 @@ export interface TaskAsk {
 }
 
 /** Claude primero: es el agente por defecto (la suscripción en uso). */
-export const AGENT_LABEL: Record<AgentKind, string> = { claude: "Claude", codex: "Codex" };
+export const AGENT_LABEL: Record<AgentKind, string> = { claude: "Claude", opencode: "OpenCode", codex: "Codex" };
 
 export function agentLabel(agent: string | undefined): string {
   return AGENT_LABEL[agent as AgentKind] ?? "Agente";
