@@ -942,3 +942,11 @@ html:not([data-bg="mica"]) .titlebar .status { display: none; }
 .ag-replies .spacer { flex: 1; }
 .ag-more button { flex-direction: row; align-items: center; gap: 8px; font: var(--s-type-body); }
 .ag-more button svg { flex: none; color: var(--s-text-tertiary); }
+.tk-refresh.spinning svg { animation: tk-spin 0.6s linear infinite; }
+@keyframes tk-spin { to { rotate: 360deg; } }
+@media (prefers-reduced-motion: reduce) { .tk-refresh.spinning svg { animation: none; opacity: 0.5; } }
+.ag-thinking { display: flex; align-items: center; gap: 8px; min-height: 24px; color: var(--s-text-tertiary); font: var(--s-type-body); }
+/* Cursor de la respuesta que se está escribiendo. */
+.ag-msg.from-agent.live > :last-child::after { content: ""; display: inline-block; width: 0.5em; height: 1em; margin-left: 2px; vertical-align: -0.15em; border-radius: 2px; background: var(--s-text-tertiary); animation: ag-caret 1s steps(2) infinite; }
+@keyframes ag-caret { 50% { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .ag-msg.from-agent.live > :last-child::after { animation: none; } }

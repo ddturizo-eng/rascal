@@ -115,11 +115,11 @@ impl HostTools for TaskTools {
             },
             ToolDef {
                 name: "task_set_state",
-                description: "Marca el estado de una tarea a mano: blocked (necesita note con el motivo), done (hecha fuera de Rascal), discarded, o pending para quitar la marca y volver al estado que dan sus intentos. Una tarea cerrada con evidencia no se puede marcar.",
+                description: "Marca el estado de una tarea: review cuando terminaste el trabajo y comprobaste su criterio de aceptación (note con la evidencia: qué comprobaste y cómo; si tu intento no tenía tarea, queda ligado a esta), blocked (note con el motivo), done (hecha fuera de Rascal, sin intento), discarded, o pending para quitar la marca y volver al estado que dan sus intentos. Para la tarea en la que trabajas usa review, nunca done: el cierre con evidencia lo hace el usuario. Una tarea cerrada no se puede marcar.",
                 input_schema: json!({ "type": "object", "properties": {
                     "key": key,
-                    "state": { "type": "string", "enum": ["pending", "blocked", "done", "discarded"] },
-                    "note": { "type": "string", "description": "Motivo; obligatorio para blocked" },
+                    "state": { "type": "string", "enum": ["review", "pending", "blocked", "done", "discarded"] },
+                    "note": { "type": "string", "description": "Evidencia (review) o motivo (blocked); obligatoria en ambos" },
                 }, "required": ["key", "state"] }),
                 read_only: false,
             },
@@ -168,6 +168,17 @@ impl HostTools for TaskTools {
                     "pending" => None,
                     s => Some(MarkState::parse(s)?),
                 };
+                if mark == Some(MarkState::Review) {
+                    if opt(args, "note").map(str::trim).unwrap_or_default().is_empty() {
+                        return Err("para pasar una tarea a revisión hace falta la evidencia en note".into());
+                    }
+                    // Se trabajó en la sesión sin ligar el intento: se liga ahora (antes de marcar,
+                    // porque ligar quita la marca), así la revisión tiene un intento que cerrar.
+                    let a = store.get(self.attempt)?;
+                    if a.task.is_none() {
+                        store.set_attempt_task(self.attempt, &t.key)?;
+                    }
+                }
                 let t = store.mark_task(t.id, mark, opt(args, "note"), MarkBy::Claude)?;
                 self.exported();
                 Ok(format!("{} queda {}.", t.key, t.state.label().to_lowercase()))
@@ -207,7 +218,7 @@ impl HostTools for TaskTools {
             None => ", sin tarea asociada".into(),
         };
         Some(format!(
-            "Trabajas dentro de Rascal, en el intento {} (rama {}){task}. Las tareas del proyecto se gestionan con las herramientas mcp__rascal__ (tasks_list, task_get, task_create, task_update, task_set_state, task_start): úsalas cuando el usuario hable de tareas, pendientes o roadmap, y no edites docs/rascal-tasks.md, lo genera Rascal. Aprobar, cerrar con evidencia e integrar lo decide el usuario en Rascal.",
+            "Trabajas dentro de Rascal, en el intento {} (rama {}){task}. Las tareas del proyecto se gestionan con las herramientas mcp__rascal__ (tasks_list, task_get, task_create, task_update, task_set_state, task_start): úsalas cuando el usuario hable de tareas, pendientes o roadmap, y no edites docs/rascal-tasks.md, lo genera Rascal. Cuando termines el trabajo de una tarea y compruebes su criterio de aceptación, márcala con task_set_state state=review y la evidencia en note (qué comprobaste y cómo); no la dejes pendiente ni la marques done. Aprobar, cerrar con evidencia e integrar lo decide el usuario en Rascal.",
             a.name, a.branch
         ))
     }

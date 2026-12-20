@@ -5,7 +5,7 @@ import { ArrowDown, Check, Code, Copy, MoreHorizontal, FileDiff, FilePen, GitBra
 import { CLAUDE_DEFAULTS, setClaudeOptions, useCurrentProject, useProjectList, type ClaudeOptions } from "../projects";
 import { CheckBar } from "./CheckBar";
 import { useDismiss } from "../useDismiss";
-import { ChangesCard, QuickReplies, TodoCard, ToolLine } from "./Conversation";
+import { AgentText, ChangesCard, QuickReplies, Thinking, TodoCard, ToolLine } from "./Conversation";
 import { type FileChangeSummary, isTodo, isToolItem, quickReplies, turnChanges } from "./turns";
 import { TaskStrip } from "./TaskStrip";
 import { ReadingMenu, readingStyle, useReading } from "./Reading";
@@ -96,7 +96,7 @@ function CopyButton({ text, label }: { text: string; label: string }) {
 function ItemRowView({ item, root }: { item: Item; root?: string }) {
   if (item.kind === "user") return <div className="ag-msg from-user">{item.text.trim()}</div>;
   if (item.kind === "agent")
-    return <div className="ag-msg from-agent md">{item.text.trim() ? <AgentMarkdown text={item.text.trim()} /> : "…"}</div>;
+    return <AgentText item={item} render={(text) => <AgentMarkdown text={text} />} />;
   if (item.kind === "notice") return <div className="ag-notice">{item.text}</div>;
   const running = item.status === "inProgress";
   const failed =
@@ -656,6 +656,10 @@ export function AgentPanel() {
   // Respuestas rápidas a la pregunta con la que acaba el último mensaje del agente, con la sesión
   // lista y nada pendiente. Se descartan por mensaje.
   const [dismissed, setDismissed] = useState<string | null>(null);
+  // Tras enviar, hasta que algo se mueva (texto que crece, una acción en curso o una aprobación):
+  // «Pensando…» con el tiempo desde la petición.
+  const lastUser = [...items].reverse().find((i) => i.kind === "user");
+  const thinking = running && !approvals.length && !items.some((i) => i.status === "inProgress");
   const lastItem = items[items.length - 1];
   const lastAgent = lastItem?.kind === "agent" ? lastItem : undefined;
   const replies =
@@ -965,6 +969,7 @@ export function AgentPanel() {
               />
             ),
           )}
+        {showAttempt && thinking && <Thinking since={lastUser} />}
         {showAttempt && replies.length > 0 && (
           <QuickReplies
             options={replies}

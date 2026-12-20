@@ -811,6 +811,8 @@ pub struct ClaudeAgent {
     interrupting: Mutex<bool>,
     /// Elementos de herramientas vistos, para cerrarlos con su `tool_result`.
     tools: Mutex<HashMap<String, AgentItem>>,
+    /// Texto que llega a trozos (`--include-partial-messages`), hasta su mensaje completo.
+    stream: Mutex<TextStream>,
     /// Procesos del Job al empezar el turno: la CLI y, si ya existe, su shell persistente
     /// (`bash.exe` con su `conhost.exe`), que Claude Code mantiene entre comandos.
     baseline: Mutex<Vec<u32>>,
@@ -888,6 +890,7 @@ impl ClaudeAgent {
                 turns: AtomicU64::new(0),
                 interrupting: Mutex::new(false),
                 tools: Mutex::default(),
+                stream: Mutex::default(),
                 baseline: Mutex::default(),
                 models: claude_models(&init),
                 after_plan: Mutex::new(if spec.claude.permission_mode == ClaudeMode::Plan { ClaudeMode::Default } else { spec.claude.permission_mode }),
@@ -910,7 +913,7 @@ impl ClaudeAgent {
         if let Some(result) = TurnResult::from_incoming(&msg) {
             self.pending.lock().unwrap().clear();
             let interrupted = std::mem::take(&mut *self.interrupting.lock().unwrap());
-            let mut out = Vec::new();
+            let mut out: Vec<AgentEvent> = self.stream.lock().unwrap().finish().into_iter().map(AgentEvent::Item).collect();
             // Herramientas que quedaron sin resultado: el turno las cortó.
             for (_, mut item) in self.tools.lock().unwrap().drain() {
                 item.status = if interrupted { "stopped".into() } else { "failed".into() };
@@ -932,8 +935,10 @@ impl ClaudeAgent {
         }
         match msg {
             claude::Incoming::Message { msg_type, message } => match msg_type.as_str() {
+                "stream_event" => self.stream.lock().unwrap().event(&message, Instant::now()).into_iter().map(AgentEvent::Item).collect(),
                 "assistant" => {
-                    let items = claude_assistant(&message);
+                    let mut items = claude_assistant(&message);
+                    self.stream.lock().unwrap().claim(&message, &mut items);
                     let mut tools = self.tools.lock().unwrap();
                     for i in items.iter().filter(|i| i.status == "inProgress") {
                         tools.insert(i.id.clone(), i.clone());
@@ -1170,6 +1175,78 @@ fn rascal_tool_summary(name: &str, input: &Value) -> Option<String> {
 }
 
 /// Elementos de un mensaje `assistant`: texto y llamadas a herramientas.
+/// Texto del agente que llega a trozos (`stream_event` con `--include-partial-messages`).
+///
+/// Cada bloque de texto es un elemento `agent` en curso que crece; para no mandar la vista de
+/// la sesión entera por cada token, se emite como mucho cada [`STREAM_EVERY`] y siempre al
+/// cerrar el bloque. El mensaje `assistant` completo que llega después reutiliza el id del
+/// bloque, así el texto final sustituye al parcial en su sitio.
+#[derive(Default)]
+pub struct TextStream {
+    msg: Option<String>,
+    /// Bloques abiertos por índice: id, texto y última emisión.
+    open: HashMap<u64, (String, String, Option<Instant>)>,
+    /// Bloques cerrados que esperan su mensaje completo: mensaje, id y texto.
+    done: VecDeque<(String, String, String)>,
+}
+
+pub const STREAM_EVERY: Duration = Duration::from_millis(50);
+
+impl TextStream {
+    pub fn event(&mut self, message: &Value, now: Instant) -> Option<AgentItem> {
+        let event = message.get("event")?;
+        let index = event.get("index").and_then(Value::as_u64);
+        match event.get("type").and_then(Value::as_str)? {
+            "message_start" => {
+                self.msg = event.pointer("/message/id").and_then(Value::as_str).map(str::to_string);
+                None
+            }
+            "content_block_start" if event.pointer("/content_block/type").and_then(Value::as_str) == Some("text") => {
+                let msg = self.msg.clone()?;
+                let index = index?;
+                self.open.insert(index, (format!("{msg}-s{index}"), String::new(), None));
+                None
+            }
+            "content_block_delta" if event.pointer("/delta/type").and_then(Value::as_str) == Some("text_delta") => {
+                let (id, text, last) = self.open.get_mut(&index?)?;
+                text.push_str(event.pointer("/delta/text").and_then(Value::as_str).unwrap_or_default());
+                if text.trim().is_empty() || last.is_some_and(|l| now.duration_since(l) < STREAM_EVERY) {
+                    return None;
+                }
+                *last = Some(now);
+                Some(AgentItem::new(id.clone(), "agent", "inProgress", text.clone()))
+            }
+            "content_block_stop" => {
+                let (id, text, _) = self.open.remove(&index?)?;
+                if text.trim().is_empty() {
+                    return None;
+                }
+                self.done.push_back((self.msg.clone().unwrap_or_default(), id.clone(), text.clone()));
+                Some(AgentItem::new(id, "agent", "inProgress", text))
+            }
+            _ => None,
+        }
+    }
+
+    /// El mensaje completo: sus textos toman el id de los bloques que llegaron a trozos.
+    pub fn claim(&mut self, message: &Value, items: &mut [AgentItem]) {
+        let Some(msg) = message.pointer("/message/id").and_then(Value::as_str) else { return };
+        for item in items.iter_mut().filter(|i| i.kind == "agent") {
+            match self.done.front() {
+                Some((m, _, _)) if m == msg => item.id = self.done.pop_front().expect("comprobado").1,
+                _ => break,
+            }
+        }
+    }
+
+    /// Fin del turno: lo que quedó a medias se da por terminado tal cual.
+    pub fn finish(&mut self) -> Vec<AgentItem> {
+        let open = std::mem::take(&mut self.open).into_values().map(|(id, text, _)| (id, text));
+        let done = std::mem::take(&mut self.done).into_iter().map(|(_, id, text)| (id, text));
+        open.chain(done).filter(|(_, t)| !t.trim().is_empty()).map(|(id, text)| AgentItem::new(id, "agent", "completed", text)).collect()
+    }
+}
+
 pub fn claude_assistant(message: &Value) -> Vec<AgentItem> {
     let id = message.pointer("/message/id").and_then(Value::as_str).unwrap_or("assistant");
     let Some(content) = message.pointer("/message/content").and_then(Value::as_array) else { return Vec::new() };
@@ -1282,6 +1359,35 @@ pub fn claude_tool_results(message: &Value) -> Vec<(String, String, bool)> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn partial_text_grows_in_place_and_the_full_message_replaces_it() {
+        let mut st = TextStream::default();
+        let t0 = Instant::now();
+        let ev = |e: Value| json!({ "type": "stream_event", "event": e });
+        assert!(st.event(&ev(json!({ "type": "message_start", "message": { "id": "msg_9" } })), t0).is_none());
+        // Un bloque de pensamiento no cuenta; el de texto es el índice 1.
+        assert!(st.event(&ev(json!({ "type": "content_block_start", "index": 0, "content_block": { "type": "thinking" } })), t0).is_none());
+        assert!(st.event(&ev(json!({ "type": "content_block_start", "index": 1, "content_block": { "type": "text", "text": "" } })), t0).is_none());
+        let a = st.event(&ev(json!({ "type": "content_block_delta", "index": 1, "delta": { "type": "text_delta", "text": "Hola" } })), t0).unwrap();
+        assert_eq!((a.id.as_str(), a.status.as_str(), a.text.as_str()), ("msg_9-s1", "inProgress", "Hola"));
+        // Dentro de la ventana no se emite; al cerrar el bloque sí, con todo el texto.
+        assert!(st.event(&ev(json!({ "type": "content_block_delta", "index": 1, "delta": { "type": "text_delta", "text": ", mundo" } })), t0 + Duration::from_millis(10)).is_none());
+        let b = st.event(&ev(json!({ "type": "content_block_stop", "index": 1 })), t0 + Duration::from_millis(20)).unwrap();
+        assert_eq!(b.text, "Hola, mundo");
+        // El mensaje completo reutiliza el id: sustituye al parcial en su sitio.
+        let full = json!({ "message": { "id": "msg_9", "content": [{ "type": "text", "text": "Hola, mundo" }] } });
+        let mut items = claude_assistant(&full);
+        st.claim(&full, &mut items);
+        assert_eq!((items[0].id.as_str(), items[0].status.as_str()), ("msg_9-s1", "completed"));
+        assert!(st.finish().is_empty());
+        // Un turno cortado a medias deja el texto terminado tal cual.
+        st.event(&ev(json!({ "type": "message_start", "message": { "id": "msg_10" } })), t0);
+        st.event(&ev(json!({ "type": "content_block_start", "index": 0, "content_block": { "type": "text" } })), t0);
+        st.event(&ev(json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "text_delta", "text": "Empie" } })), t0);
+        let left = st.finish();
+        assert_eq!((left.len(), left[0].status.as_str(), left[0].text.as_str()), (1, "completed", "Empie"));
+    }
 
     #[test]
     fn claude_assistant_maps_text_shell_file_and_other_tools() {

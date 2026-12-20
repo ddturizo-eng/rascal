@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { Ban, CheckCheck, CircleDashed, FolderOpen, GitBranch, OctagonPause, Pencil, Play, Plus, Search, Sparkles } from "lucide-react";
+import { Ban, CheckCheck, CircleDashed, FileSearch, FolderOpen, GitBranch, OctagonPause, Pencil, Play, Plus, RefreshCw, Search, Sparkles } from "lucide-react";
 import { useCurrentProject } from "../projects";
 import { agentLabel, isOpen as sessionOpen, useAgents, type Attempt } from "../agent/store";
 import { ATTEMPT_STATE } from "../agent/AgentPanel";
@@ -8,7 +8,7 @@ import { openPanel } from "../panels";
 
 /** Espejo de `rascal_core::task` (SPEC-001). */
 type TaskState = "pending" | "ready" | "running" | "review" | "closed" | "blocked" | "done" | "discarded";
-type MarkState = "blocked" | "done" | "discarded";
+type MarkState = "blocked" | "review" | "done" | "discarded";
 
 interface TaskMark {
   state: MarkState;
@@ -240,9 +240,9 @@ export function TasksPanel() {
   }, []);
 
   const refresh = useCallback(() => {
-    if (!project || !isTauri()) return;
+    if (!project || !isTauri()) return Promise.resolve();
     const p = project;
-    invoke<TaskBoard>("tasks_list", { project: p }).then(
+    return invoke<TaskBoard>("tasks_list", { project: p }).then(
       (b) => {
         apply(p, b);
         setError(null);
@@ -258,6 +258,20 @@ export function TasksPanel() {
     const t = setInterval(refresh, POLL_MS);
     return () => clearInterval(t);
   }, [refresh]);
+
+  // Refresco a mano: la lista ya se consulta cada 2 s, pero el botón da certeza y feedback.
+  const [spinning, setSpinning] = useState(false);
+  const refreshNow = () => {
+    setSpinning(true);
+    void Promise.all([refresh(), new Promise((r) => setTimeout(r, 450))]).finally(() => setSpinning(false));
+  };
+
+  /** Tarea en revisión: su intento en Review, con el diff y el check. */
+  const reviewAttempt = async (a: TaskAttempt) => {
+    if (!project) return;
+    await select(project, a.id);
+    openPanel("review");
+  };
 
   const call = async (cmd: string, args: Record<string, unknown>) => {
     if (!project) return;
@@ -299,6 +313,15 @@ export function TasksPanel() {
           </button>
         </div>
         <span className="spacer" />
+        <button
+          className={`tb-btn icon tk-refresh ${spinning ? "spinning" : ""}`}
+          onClick={refreshNow}
+          disabled={!project || spinning}
+          aria-label="Refrescar tareas"
+          title="Refrescar tareas"
+        >
+          <RefreshCw size={13} />
+        </button>
         <button className="tb-btn" onClick={() => setCreating((v) => !v)} disabled={!project}>
           <Plus size={12} /> Tarea
         </button>
@@ -377,8 +400,17 @@ export function TasksPanel() {
                   )}
                   {t.state !== "closed" && (
                     <div className="tk-actions">
+                      {t.state === "review" && t.attempts.length > 0 && (
+                        <button
+                          className="tb-btn primary"
+                          onClick={() => void reviewAttempt(t.attempts[t.attempts.length - 1])}
+                          title="Abre el intento en Review: diff, check y «Aprobar y cerrar»"
+                        >
+                          <FileSearch size={12} /> Revisar
+                        </button>
+                      )}
                       {ready && (
-                        <button className="tb-btn primary" onClick={() => void openAttempt(ready)} title={`Muestra el intento ${ready.name} en Sesión: escribe para abrir su sesión`}>
+                        <button className={`tb-btn ${t.state === "review" ? "" : "primary"}`} onClick={() => void openAttempt(ready)} title={`Muestra el intento ${ready.name} en Sesión: escribe para abrir su sesión`}>
                           <FolderOpen size={12} /> Abrir {ready.name}
                         </button>
                       )}

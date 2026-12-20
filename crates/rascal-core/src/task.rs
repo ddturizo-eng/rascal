@@ -18,8 +18,9 @@
 //!
 //! ## Marca a mano
 //!
-//! El usuario o Claude pueden marcar una tarea como bloqueada (con motivo), hecha fuera de
-//! Rascal o descartada ([`TaskMark`]). La marca manda sobre el estado derivado salvo sobre
+//! El usuario o Claude pueden marcar una tarea como bloqueada (con motivo), en revisión (con la
+//! evidencia de que se cumple el criterio: lo usa Claude al terminar), hecha fuera de Rascal o
+//! descartada ([`TaskMark`]). La marca manda sobre el estado derivado salvo sobre
 //! `closed`: un cierre con evidencia no se tapa. Crear un intento de la tarea quita la marca.
 //!
 //! ## Exportación
@@ -116,6 +117,8 @@ impl TaskState {
 #[serde(rename_all = "camelCase")]
 pub enum MarkState {
     Blocked,
+    /// Claude comprobó el criterio de aceptación: falta que el usuario revise y cierre.
+    Review,
     Done,
     Discarded,
 }
@@ -124,15 +127,17 @@ impl MarkState {
     pub fn parse(s: &str) -> Result<MarkState, String> {
         match s {
             "blocked" => Ok(MarkState::Blocked),
+            "review" => Ok(MarkState::Review),
             "done" => Ok(MarkState::Done),
             "discarded" => Ok(MarkState::Discarded),
-            other => Err(format!("estado desconocido: {other} (blocked, done, discarded o pending para quitar la marca)")),
+            other => Err(format!("estado desconocido: {other} (blocked, review, done, discarded o pending para quitar la marca)")),
         }
     }
 
     fn as_str(self) -> &'static str {
         match self {
             MarkState::Blocked => "blocked",
+            MarkState::Review => "review",
             MarkState::Done => "done",
             MarkState::Discarded => "discarded",
         }
@@ -143,6 +148,7 @@ impl From<MarkState> for TaskState {
     fn from(m: MarkState) -> TaskState {
         match m {
             MarkState::Blocked => TaskState::Blocked,
+            MarkState::Review => TaskState::Review,
             MarkState::Done => TaskState::Done,
             MarkState::Discarded => TaskState::Discarded,
         }
@@ -419,6 +425,9 @@ impl Attempts {
         if mark == Some(MarkState::Blocked) && note.is_none() {
             return Err("para bloquear una tarea hace falta el motivo".into());
         }
+        if mark == Some(MarkState::Review) && note.is_none() {
+            return Err("para pasar una tarea a revisión hace falta la evidencia: qué se comprobó del criterio".into());
+        }
         let conn = self.conn.lock().unwrap();
         conn.execute(
             "UPDATE tasks SET mark = ?2, mark_note = ?3, mark_by = ?4, mark_at = ?5, updated_at = ?5 WHERE id = ?1",
@@ -675,6 +684,14 @@ mod tests {
         assert_eq!((t.state, t.mark.is_none()), (TaskState::Running, true));
         let other = s.create_task("demo", "Otra", "x").unwrap();
         assert!(s.set_attempt_task(a.id, &other.key).unwrap_err().contains("ya es de la tarea"));
+        // Claude termina: con la sesión abierta la tarea no se queda «en ejecución», pasa a
+        // revisión con su evidencia, que es obligatoria.
+        assert!(s.mark_task(t.id, Some(MarkState::Review), None, MarkBy::Claude).unwrap_err().contains("evidencia"));
+        let r = s.mark_task(t.id, Some(MarkState::Review), Some("cargo test pasa"), MarkBy::Claude).unwrap();
+        assert_eq!((r.state, r.state.open()), (TaskState::Review, true));
+        // El cierre con evidencia sigue mandando.
+        s.conn.lock().unwrap().execute("UPDATE attempts SET state = 'closed' WHERE id = ?1", [a.id]).unwrap();
+        assert_eq!(s.task(t.id).unwrap().state, TaskState::Closed);
     }
 
     #[test]
