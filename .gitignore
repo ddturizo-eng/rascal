@@ -14,3 +14,6 @@ src-tauri/gen/
 # JS hacía de JavaScript el lenguaje principal en GitHub. En otra máquina se instala aparte.
 .claude/skills/impeccable/scripts/
 .impeccable/config.local.json
+
+# Capturas en bruto de `pnpm shots`: al README van las WebP de docs/screenshots.
+docs/screenshots/raw/

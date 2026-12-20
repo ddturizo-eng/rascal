@@ -1,6 +1,8 @@
 # Contribuir a Rascal
 
-Gracias por el interés. Rascal está en pre-alfa: antes de un cambio grande, abre un issue para hablarlo.
+Gracias por el interés. Rascal está en pre-alfa: antes de un cambio grande, abre un issue para hablarlo. Los issues y PR en inglés también son bienvenidos.
+
+¿Buscas por dónde empezar? Mira los issues `good first issue` y la sección [Cómo sumarte](README.md#cómo-sumarte) del README.
 
 ## Preparar el entorno
 
@@ -19,6 +21,7 @@ Para probar a mano sin tocar tus datos ni tus repos, arranca con `RASCAL_DATA_DI
 
 ```powershell
 pnpm typecheck
+pnpm test:ui
 cargo test -p rascal-core
 cargo clippy -p rascal-core
 cargo check -p rascal-app
@@ -26,6 +29,8 @@ pnpm e2e
 ```
 
 Todo debe pasar. Si cambias un flujo de la interfaz, añade o ajusta su paso en `scripts/e2e/flow.mjs`. Si cambias el núcleo, añade un test en el mismo módulo.
+
+Trabaja en una rama `feature/…` o `fix/…` desde `develop` y abre el pull request hacia `develop`; `main` solo recibe versiones. Si tu cambio se ve en la interfaz, adjunta una captura; `pnpm shots` regenera las del README con agentes reales.
 
 ## Criterios
 
