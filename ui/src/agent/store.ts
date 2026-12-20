@@ -169,6 +169,12 @@ export interface NewAttemptOptions {
   base?: string;
   task?: string;
   agent: AgentKind;
+  /**
+   * Seguir en el intento pero con una conversación nueva: se cierra la sesión abierta y se abre
+   * otra sin el contexto anterior (cada llamada al modelo relee todo el contexto: una tarea
+   * nueva no necesita el de las anteriores).
+   */
+  newThread?: boolean;
 }
 
 interface AgentsState {
@@ -281,6 +287,29 @@ export const useAgents = create<AgentsState>((set, get) => {
       return ask;
     },
     ask: async (project, text, opts) => {
+      if (opts.newThread && get().sessions[project]?.state.state === "idle") {
+        await run(project, () => invoke("agent_stop", { project }));
+        // Espera a que la sesión se cierre (sin colgarse si no llega).
+        await new Promise<void>((resolve) => {
+          const closed = () => {
+            const s = get().sessions[project]?.state.state;
+            return s !== "idle" && s !== "running" && s !== "stopping";
+          };
+          if (closed()) return resolve();
+          const timer = setTimeout(() => (unsub(), resolve()), 15_000);
+          const unsub = useAgents.subscribe(() => {
+            if (closed()) {
+              clearTimeout(timer);
+              unsub();
+              resolve();
+            }
+          });
+        });
+        const view = get().sessions[project];
+        if (!view || isOpen(view.state)) return false;
+        set((s) => ({ pending: { ...s.pending, [project]: text } }));
+        return run(project, () => invoke("agent_start", { project, mode: "newThread", attempt: null, agent: null, task: null, base: null }));
+      }
       const st = get();
       const view = st.sessions[project];
       if (view?.state.state === "idle") return run(project, () => invoke("agent_send", { project, text }));

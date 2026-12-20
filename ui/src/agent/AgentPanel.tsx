@@ -29,6 +29,9 @@ import {
 } from "./store";
 
 // CodeMirror solo se carga al abrir el primer diff.
+/** Contexto a partir del cual una tarea nueva se pide en una conversación nueva (tokens). */
+export const CLEAN_FROM = 60_000;
+
 const DiffViewer = lazy(() => import("./DiffViewer").then((m) => ({ default: m.DiffViewer })));
 
 function dotClass(s: AgentState | undefined) {
@@ -401,6 +404,15 @@ function ClaudeSettingsForm({
         <option value="isolated">Configuración aislada</option>
         <option value="user">Con mi configuración (plugins, hooks, skills)</option>
       </select>
+      <select
+        value={opts.allTools ? "all" : "lean"}
+        onChange={(e) => setOpts({ ...opts, allTools: e.target.value === "all" })}
+        aria-label="Herramientas de Claude Code"
+        title="Cada definición de herramienta viaja en cada llamada al modelo. Las esenciales (shell, archivos, búsqueda, tareas, web, plan) son unos 14k tokens; todas, unos 35k. Las herramientas de Rascal siguen en ambos casos."
+      >
+        <option value="lean">Herramientas esenciales (menos tokens)</option>
+        <option value="all">Todas las herramientas (subagentes, notebooks…)</option>
+      </select>
       <span className="ag-settings-hint">{error ?? (sessionOpen ? "Vale desde la próxima sesión." : "Vale al abrir la sesión.")}</span>
       <button type="submit" className="tb-btn primary">
         Guardar
@@ -721,10 +733,16 @@ export function AgentPanel() {
     if (!ask) return;
     const here = !ask.fresh && (open || (!fresh && continuable(attempt)));
     if (!here) useAgents.getState().setFresh(project, true);
+    // Una tarea nueva en una conversación ya cargada: por defecto, contexto limpio.
+    const ctx = session?.lastTurn?.contextTokens ?? 0;
+    setCleanContext(here && open && ctx >= CLEAN_FROM ? { on: true, tokens: ctx } : null);
     setTask(here && attempt?.task ? null : ask.task.key);
     setDraft((d) => (d.trim() ? `${d.trim()}\n\n${taskRequest(ask.task)}` : taskRequest(ask.task)));
     requestAnimationFrame(() => inputRef.current?.focus());
   }, [project, taskAsk?.at]);
+
+  // Contexto limpio para una tarea pedida en una sesión que ya relee mucho contexto.
+  const [cleanContext, setCleanContext] = useState<{ on: boolean; tokens: number } | null>(null);
 
   const submit = async () => {
     if (!project || (!draft.trim() && !hasPasted(attachments)) || problem) return;
@@ -748,7 +766,8 @@ export function AgentPanel() {
       return;
     }
     setAttachments([]);
-    const opts = { base, task: task ?? undefined, agent: agentKind };
+    const opts = { base, task: task ?? undefined, agent: agentKind, newThread: !newMode && !!cleanContext?.on };
+    setCleanContext(null);
     if (newMode) {
       try {
         localStorage.setItem(AGENT_KEY, agentKind);
@@ -1012,6 +1031,8 @@ export function AgentPanel() {
         setDraft={setDraft}
         task={task}
         clearTask={() => setTask(null)}
+        cleanContext={cleanContext}
+        toggleCleanContext={() => setCleanContext((c) => c && { ...c, on: !c.on })}
         base={base}
         setBase={setBase}
         branches={branches}

@@ -319,7 +319,18 @@ pub struct ClaudeOptions {
     /// Esfuerzo (`low`, `medium`, `high`, `xhigh`, `max`). `None`: el de la configuración.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
+    /// Todas las herramientas integradas de Claude Code. Por defecto, solo las que se usan en un
+    /// intento ([`LEAN_TOOLS`]): cada definición viaja en cada llamada al modelo.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub all_tools: bool,
 }
+
+/// Herramientas integradas por defecto: shell, archivos, búsqueda, lista de tareas, web y salir
+/// del modo Plan. Medido con la CLI 2.1.353 (`claude -p` en una carpeta vacía, perfil aislado):
+/// el juego completo son 34,5k tokens de prompt por llamada y este unos 14,2k. Lo que queda fuera
+/// (subagentes, notebooks, tareas en segundo plano, cron…) no se usa en un intento. Las
+/// herramientas MCP de Rascal no dependen de esto.
+pub const LEAN_TOOLS: &[&str] = &["Bash", "Read", "Edit", "Write", "Glob", "Grep", "TodoWrite", "WebFetch", "WebSearch", "ExitPlanMode"];
 
 /// Niveles de esfuerzo que acepta `claude --effort`.
 pub const CLAUDE_EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
@@ -348,6 +359,23 @@ impl ClaudeOptions {
         };
         args.push("--allow-dangerously-skip-permissions".into());
         args
+    }
+
+    /// `--tools` con el juego reducido, salvo que se pidan todas. `Skill` (3,7k tokens) solo si
+    /// hay skills o comandos que usar: los del proyecto, o los del usuario con su perfil.
+    pub fn tools_args(&self, cwd: &Path) -> Vec<String> {
+        if self.all_tools {
+            return Vec::new();
+        }
+        let mut tools: Vec<&str> = LEAN_TOOLS.to_vec();
+        if cfg!(windows) {
+            tools.insert(1, "PowerShell");
+        }
+        let project_skills = [".claude/skills", ".claude/commands"].iter().any(|d| cwd.join(d).is_dir());
+        if project_skills || self.profile == ClaudeProfile::User {
+            tools.push("Skill");
+        }
+        vec!["--tools".into(), tools.join(",")]
     }
 
     /// Descripción breve para el aviso al abrir la sesión.
@@ -847,6 +875,7 @@ impl ClaudeAgent {
             s.model = std::env::var("RASCAL_CLAUDE_MODEL").ok().or_else(|| spec.claude.model.clone()).filter(|m| !m.trim().is_empty());
             s.permission_mode = spec.claude.permission_mode_arg().into();
             s.extra_args = spec.claude.profile_args();
+            s.extra_args.extend(spec.claude.tools_args(&spec.cwd));
             if let Some(effort) = &spec.claude.effort {
                 s.extra_args.extend(["--effort".into(), effort.clone()]);
             }
@@ -1229,12 +1258,25 @@ impl TextStream {
     }
 
     /// El mensaje completo: sus textos toman el id de los bloques que llegaron a trozos.
+    ///
+    /// La CLI real puede mandar el mensaje completo **antes** del `content_block_stop` de su
+    /// bloque, así que se busca primero entre los cerrados y después entre los abiertos (por
+    /// índice); el abierto que se reclama se retira, y su `content_block_stop` ya no emite nada.
+    /// Si el id del mensaje no casa, vale el texto: el parcial es el principio del completo.
     pub fn claim(&mut self, message: &Value, items: &mut [AgentItem]) {
-        let Some(msg) = message.pointer("/message/id").and_then(Value::as_str) else { return };
+        let msg = message.pointer("/message/id").and_then(Value::as_str).unwrap_or_default();
+        let same = self.msg.as_deref() == Some(msg);
         for item in items.iter_mut().filter(|i| i.kind == "agent") {
-            match self.done.front() {
-                Some((m, _, _)) if m == msg => item.id = self.done.pop_front().expect("comprobado").1,
-                _ => break,
+            let full = item.text.trim();
+            let fits = |text: &str| !text.trim().is_empty() && full.starts_with(text.trim());
+            if let Some(pos) = self.done.iter().position(|(m, _, t)| m == msg || fits(t)) {
+                item.id = self.done.remove(pos).expect("posición válida").1;
+                continue;
+            }
+            let mut open: Vec<_> = self.open.iter().filter(|(_, (_, t, _))| same || fits(t)).map(|(i, _)| *i).collect();
+            open.sort_unstable();
+            if let Some(index) = open.first() {
+                item.id = self.open.remove(index).expect("índice abierto").0;
             }
         }
     }
@@ -1387,6 +1429,17 @@ mod tests {
         st.event(&ev(json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "text_delta", "text": "Empie" } })), t0);
         let left = st.finish();
         assert_eq!((left.len(), left[0].status.as_str(), left[0].text.as_str()), (1, "completed", "Empie"));
+        // Como la CLI real: el mensaje completo llega antes del cierre del bloque. Se queda con el
+        // id del parcial y el cierre posterior no emite otro elemento (no hay duplicado).
+        st.event(&ev(json!({ "type": "message_start", "message": { "id": "msg_11" } })), t0);
+        st.event(&ev(json!({ "type": "content_block_start", "index": 2, "content_block": { "type": "text" } })), t0);
+        st.event(&ev(json!({ "type": "content_block_delta", "index": 2, "delta": { "type": "text_delta", "text": "Paso lint" } })), t0);
+        let full = json!({ "message": { "id": "msg_11", "content": [{ "type": "text", "text": "Paso lint y tests:" }] } });
+        let mut items = claude_assistant(&full);
+        st.claim(&full, &mut items);
+        assert_eq!(items[0].id, "msg_11-s2");
+        assert!(st.event(&ev(json!({ "type": "content_block_stop", "index": 2 })), t0).is_none());
+        assert!(st.finish().is_empty());
     }
 
     #[test]
@@ -1564,6 +1617,16 @@ mod tests {
         assert!(line.contains("--permission-mode default"), "{line}");
         assert!(line.contains("--setting-sources project,local"), "{line}");
 
+        // Juego reducido por defecto; Skill solo con skills del proyecto; todas si se piden.
+        let dir = std::env::temp_dir().join(format!("rascal-tools-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let lean = ClaudeOptions::default().tools_args(&dir);
+        assert_eq!(lean[0], "--tools");
+        assert!(lean[1].contains("Bash,") && lean[1].contains("ExitPlanMode") && !lean[1].contains("Skill") && !lean[1].contains("Agent"));
+        std::fs::create_dir_all(dir.join(".claude/skills")).unwrap();
+        assert!(ClaudeOptions::default().tools_args(&dir)[1].ends_with(",Skill"));
+        assert!(ClaudeOptions { all_tools: true, ..Default::default() }.tools_args(&dir).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
         let user: ClaudeOptions = serde_json::from_value(json!({ "profile": "user", "permissionMode": "acceptEdits" })).unwrap();
         let line = args(user.clone());
         assert!(line.contains("--permission-mode acceptEdits"), "{line}");

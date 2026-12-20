@@ -124,7 +124,7 @@ export function SessionPickers({ project, view, saved }: { project: string; view
         icon={<Cpu size={12} />}
         value={model}
         buttonText={current?.label || model}
-        title={`${current?.resolved ? `${current.resolved} · ` : ""}Modelo de Claude: vale desde el próximo mensaje (Alt+M)`}
+        title={`${current?.resolved ? `${current.resolved} · ` : ""}Modelo de Claude: vale desde el próximo mensaje (Alt+M). Cambiarlo a mitad de conversación vuelve a crear la caché de todo el contexto`}
         danger={!!current?.unavailable}
         disabled={locked}
         hotkey="m"
