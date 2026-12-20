@@ -296,15 +296,27 @@ pub fn review(worktree: &Path, base: &str) -> Result<Review, String> {
     Ok(Review { base: base.to_string(), files, diff, fingerprint: sha256_hex(&material) })
 }
 
-/// Archivos que cambian entre `base` y `rev` (un commit), con el SHA-256 de su contenido en
-/// `rev` (`None` si se borró), ordenados por ruta. Sirve para comprobar que un commit contiene
-/// exactamente lo revisado: mismas rutas y mismos bytes que [`review`].
+/// Archivos que cambian entre `base` y `rev` (un commit), ordenados por ruta, para comprobar que
+/// un commit contiene exactamente lo revisado: mismas rutas y mismos contenidos que [`review`].
+///
+/// [`review`] hashea los bytes del worktree; el commit guarda esos bytes tras los filtros de Git
+/// (`core.autocrlf`, `.gitattributes`): con `autocrlf=true`, lo normal en Windows, el worktree
+/// tiene CRLF y el commit LF. Por eso cada archivo da el SHA-256 de su versión en el worktree
+/// (`repo`) solo si el blob del commit es justo lo que Git guarda de ella (`hash-object`, con los
+/// mismos filtros que `add`); si no, un valor que nunca coincide con una revisión. `None` si se borró.
 pub fn committed_files(repo: &Path, base: &str, rev: &str) -> Result<Vec<(String, Option<String>)>, String> {
     let status = split_nul(&git_bytes(repo, &["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-status", "-z", base, rev, "--"])?);
     let mut out = Vec::new();
     for c in status.chunks(2).filter(|c| c.len() == 2) {
         let path = c[1].clone();
-        let sha = if c[0].starts_with('D') { None } else { Some(sha256_hex(&git_bytes(repo, &["cat-file", "blob", &format!("{rev}:{path}")])?)) };
+        let sha = if c[0].starts_with('D') {
+            None
+        } else {
+            let blob = git(repo, &["rev-parse", &format!("{rev}:{path}")])?.trim().to_string();
+            let file = repo.join(&path);
+            let stored = if file.is_file() { git(repo, &["hash-object", "--", &path])?.trim().to_string() } else { String::new() };
+            Some(if stored == blob { sha256_hex(&std::fs::read(&file).map_err(|e| format!("no se pudo leer {path}: {e}"))?) } else { format!("commit:{blob}") })
+        };
         out.push((path, sha));
     }
     out.sort();
@@ -554,6 +566,28 @@ pub(crate) mod tests {
         assert_eq!(review(&repo, &base).unwrap().fingerprint, r2.fingerprint);
         // Revisar no prepara nada en el índice.
         assert!(git(&repo, &["diff", "--cached", "--name-only"]).unwrap().trim().is_empty());
+    }
+
+    #[test]
+    fn approval_commit_matches_the_review_with_autocrlf() {
+        // Git para Windows trae core.autocrlf=true: el worktree tiene CRLF y el commit guarda LF.
+        let repo = temp_repo("crlf");
+        git(&repo, &["config", "core.autocrlf", "true"]).unwrap();
+        let base = resolve_commit(&repo, "HEAD").unwrap();
+        let wt = repo.with_extension("wt").join("c-1");
+        ensure_worktree(&repo, &wt, "rascal/c-1", &base).unwrap();
+        fs::write(wt.join("a.txt"), "uno\r\ndos\r\n").unwrap();
+        // Un agente que escribe LF en un checkout CRLF: también se guarda tal cual en el commit.
+        fs::write(wt.join("nuevo.txt"), "hola\n").unwrap();
+        let r = review(&wt, &base).unwrap();
+        let head = commit_all(&wt, "c-1: prueba").unwrap();
+        let reviewed: Vec<_> = r.files.iter().map(|f| (f.path.clone(), f.sha256.clone())).collect();
+        assert_eq!(committed_files(&wt, &base, &head).unwrap(), reviewed);
+        assert_eq!(git_bytes(&wt, &["cat-file", "blob", &format!("{head}:a.txt")]).unwrap(), b"uno\ndos\n", "el commit guarda LF");
+
+        // Si el archivo cambia después de revisar, el commit ya no es lo revisado.
+        fs::write(wt.join("a.txt"), "uno\r\ntres\r\n").unwrap();
+        assert_ne!(committed_files(&wt, &base, &head).unwrap(), reviewed);
     }
 
     #[test]

@@ -454,7 +454,10 @@ export function Composer({
         </button>
       </div>
       </div>
+      {/* Dos filas de orden fijo: arriba «dónde» (rama, tarea, conversación, herramientas),
+          abajo «cómo» (permisos, modelo, esfuerzo). No se reordenan al estrechar el panel. */}
       <div className="ag-compose-bar">
+        <div className="ag-bar-where">
         {newMode ? (
           <>
             <span className="ag-compose-target" title="Rascal crea un worktree aparte y una rama rascal/… desde esta base; tu carpeta no se toca">
@@ -555,8 +558,8 @@ export function Composer({
             <Plug size={11} /> Sin herramientas extra
           </span>
         )}
-        <span className="spacer" />
-        {controls}
+        </div>
+        {controls && <div className="ag-bar-how">{controls}</div>}
       </div>
     </div>
   );

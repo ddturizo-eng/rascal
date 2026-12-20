@@ -637,6 +637,7 @@ html:not([data-bg="mica"]) .titlebar .status { display: none; }
 .pk-btn:focus-visible { outline: none; box-shadow: var(--s-focus-ring); }
 .pk-btn:disabled { opacity: 0.5; cursor: default; }
 .pk-btn.danger { border-color: color-mix(in srgb, var(--s-danger) 60%, transparent); color: var(--s-danger-text); }
+.pk-btn.caution > svg:first-child { color: var(--s-warning); }
 .pk-text { overflow: hidden; text-overflow: ellipsis; }
 .pk-hint { color: var(--s-text-tertiary); overflow: hidden; text-overflow: ellipsis; }
 .pk-caret { flex: none; opacity: 0.6; }
@@ -676,6 +677,8 @@ html:not([data-bg="mica"]) .titlebar .status { display: none; }
 }
 @container (max-width: 620px) {
   .ag-mcp { display: none; }
+  /* Esfuerzo queda en su icono; el valor sigue en el nombre accesible y en el menú. */
+  .pk-effort .pk-text, .pk-effort .pk-caret { display: none; }
   .pk-btn { max-width: 150px; }
 }
 @container (max-width: 440px) {
@@ -755,6 +758,14 @@ html:not([data-bg="mica"]) .titlebar .status { display: none; }
 .ag-compose > .ag-compose-bar { flex-wrap: wrap; min-width: 0; padding: 0 4px; }
 .ag-compose > .ag-compose-bar > * { flex-shrink: 0; }
 .ag-compose > .ag-compose-bar .spacer { flex: 1 1 0; min-width: 0; }
+/* Dos filas fijas: «dónde» arriba, «cómo» abajo (permisos, modelo, esfuerzo). Al estrechar,
+   cada fila envuelve conservando su orden; nada salta de una fila a otra. */
+.ag-compose > .ag-compose-bar { flex-direction: column; align-items: stretch; gap: 4px; }
+.ag-bar-where, .ag-bar-how { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; }
+.ag-bar-where > *, .ag-bar-how > * { flex-shrink: 0; }
+/* La sugerencia va detrás de los tres controles: si falta sitio, baja ella y no Esfuerzo. */
+.ag-bar-how > .ag-suggest { flex-shrink: 1; order: 1; }
+.ag-bar-where .ag-mcp { margin-left: auto; }
 .ag-compose > .ag-compose-bar .ag-compose-pick, .ag-compose > .ag-compose-bar .pk-btn { border-color: transparent; background: transparent; }
 .ag-compose > .ag-compose-bar .ag-compose-pick:hover, .ag-compose > .ag-compose-bar .pk-btn:hover { background: var(--s-fill-hover); }
 
