@@ -605,6 +605,12 @@ html:not([data-bg="mica"]) .titlebar .status { display: none; }
 .ag-new-attempt:hover:not(:disabled) { color: var(--s-text-primary); border-style: solid; }
 .ag-new-attempt:disabled { opacity: 0.45; cursor: default; }
 .ag-mcp { display: inline-flex; align-items: center; gap: 4px; color: var(--s-text-tertiary); white-space: nowrap; }
+/* Recomendación de modelo según la petición (recommend.ts): un clic la aplica. */
+.ag-suggest { display: inline-flex; align-items: center; gap: 5px; max-width: 280px; height: 24px; padding: 0 8px; border: 1px dashed var(--s-border-subtle); border-radius: 6px; background: none; color: var(--s-text-secondary); font: var(--s-type-meta); cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ag-suggest span { overflow: hidden; text-overflow: ellipsis; }
+.ag-suggest strong { color: var(--s-text-primary); font-weight: 500; }
+.ag-suggest:hover:not(:disabled) { border-style: solid; color: var(--s-text-primary); }
+.ag-suggest:disabled { opacity: .5; cursor: default; }
 
 .pk { position: relative; display: inline-flex; min-width: 0; }
 .pk-btn { display: inline-flex; align-items: center; gap: 5px; height: 24px; min-width: 0; max-width: 260px; padding: 0 7px; border: 1px solid var(--s-border-subtle); border-radius: 6px; background: var(--c-terminal-bg); color: var(--s-text-primary); font: var(--s-type-meta); cursor: pointer; white-space: nowrap; }
@@ -635,6 +641,10 @@ html:not([data-bg="mica"]) .titlebar .status { display: none; }
 .pk-foot { display: flex; align-items: center; gap: 6px; margin-top: 3px; padding: 6px 8px 2px; border-top: 1px solid var(--s-border-subtle); font: var(--s-type-meta); color: var(--s-text-tertiary); }
 .pk-foot > span { flex: 1; min-width: 0; }
 .pk-foot-error { color: var(--s-danger-text); }
+.pk-search { position: sticky; top: -4px; z-index: 1; margin: -4px -4px 3px; padding: 8px 10px; border: 0; border-bottom: 1px solid var(--s-border-subtle); border-radius: 10px 10px 0 0; background: var(--c-overlay-bg); color: var(--s-text-primary); font: var(--s-type-body); outline: none; }
+.pk-search::placeholder { color: var(--s-text-tertiary); }
+.pk-search:focus-visible { box-shadow: inset 0 -2px 0 var(--s-accent, currentColor); }
+.pk-menu.wide { min-width: 340px; }
 .spin { animation: rascal-spin 0.9s linear infinite; }
 @keyframes rascal-spin { to { transform: rotate(360deg); } }
 

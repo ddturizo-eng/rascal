@@ -38,6 +38,8 @@ pub use crate::codex::Decision;
 pub enum AgentKind {
     Codex,
     Claude,
+    /// OpenCode por ACP, con el modelo que se elija (DeepSeek, Qwen, GLM…).
+    OpenCode,
 }
 
 impl AgentKind {
@@ -45,6 +47,7 @@ impl AgentKind {
         match s {
             "codex" => Ok(AgentKind::Codex),
             "claude" => Ok(AgentKind::Claude),
+            "opencode" => Ok(AgentKind::OpenCode),
             other => Err(format!("agente desconocido: {other}")),
         }
     }
@@ -53,6 +56,7 @@ impl AgentKind {
         match self {
             AgentKind::Codex => "codex",
             AgentKind::Claude => "claude",
+            AgentKind::OpenCode => "opencode",
         }
     }
 
@@ -60,6 +64,7 @@ impl AgentKind {
         match self {
             AgentKind::Codex => "Codex",
             AgentKind::Claude => "Claude",
+            AgentKind::OpenCode => "OpenCode",
         }
     }
 }
@@ -510,6 +515,8 @@ pub struct OpenSpec {
     pub resume: Option<String>,
     /// Solo para Claude.
     pub claude: ClaudeOptions,
+    /// Solo para OpenCode.
+    pub opencode: crate::opencode::OpenCodeOptions,
     /// Herramientas de Rascal para el agente (solo Claude; ver [`crate::host`]).
     pub tools: Option<crate::host::Tools>,
 }
@@ -526,6 +533,7 @@ pub fn open(kind: AgentKind, spec: &OpenSpec) -> Result<Opened, String> {
     match kind {
         AgentKind::Codex => CodexAgent::open(spec),
         AgentKind::Claude => ClaudeAgent::open(spec),
+        AgentKind::OpenCode => crate::opencode::OpenCodeAgent::open(spec),
     }
 }
 

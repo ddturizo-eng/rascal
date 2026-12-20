@@ -5,7 +5,7 @@ import { useCurrentProject } from "../projects";
 import { openPanel } from "../panels";
 import { CheckBar } from "./CheckBar";
 import { ATTEMPT_STATE } from "./AgentPanel";
-import { useAgents, type AgentKind, type Review } from "./store";
+import { agentLabel, useAgents, type AgentKind, type Review } from "./store";
 import {
   changeRequest,
   contentId,
@@ -267,7 +267,7 @@ export function ReviewPanel() {
               Cancelar
             </button>
             <button className="tb-btn primary" disabled={!canSend} title={reqBlocker ?? "Ctrl+Enter"} onClick={() => void sendRequest()}>
-              <Send size={12} /> Enviar a {attempt.agent === "codex" ? "Codex" : "Claude"}
+              <Send size={12} /> Enviar a {agentLabel(attempt.agent)}
             </button>
           </div>
         </div>
@@ -332,7 +332,7 @@ export function ReviewPanel() {
           {review && files.length === 0 && (
             <div className="rv-empty rv-diff-empty">
               <b>Sin cambios frente a {review.base.slice(0, 7)}</b>
-              <span>El intento todavía no ha tocado ningún archivo. Pídele el trabajo a {attempt.agent === "codex" ? "Codex" : "Claude"} en Sesión.</span>
+              <span>El intento todavía no ha tocado ningún archivo. Pídele el trabajo a {agentLabel(attempt.agent)} en Sesión.</span>
             </div>
           )}
           {current && project && (

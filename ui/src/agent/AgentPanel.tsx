@@ -11,6 +11,8 @@ import { TaskStrip } from "./TaskStrip";
 import { ReadingMenu, readingStyle, useReading } from "./Reading";
 import { AGENT_KEY, Composer, StartView, continuable, hasPasted, preferredAgent, taskRequest, useBranches, withAttachments, type Attachment } from "./Composer";
 import { SessionPickers, useModelSelection } from "./SessionPickers";
+import { OpenCodePickers } from "./OpenCodePickers";
+import { ModelPicker } from "./ModelPicker";
 import {
   agentLabel,
   isOpen,
@@ -258,9 +260,9 @@ function ApprovalCard({ approval, agent, onDecide }: { approval: Approval; agent
       {approval.command && <pre>{approval.command}</pre>}
       {approval.cwd && <div className="ag-approval-cwd">en {approval.cwd}</div>}
       {approval.outsideSandbox &&
-        (agent === "claude" ? (
+        (agent === "claude" || agent === "opencode" ? (
           <div className="ag-approval-warn">
-            Claude Code no tiene sandbox en Windows: el comando correrá con tus permisos, con acceso a tu equipo y a la
+            {agent === "claude" ? "Claude Code" : agentLabel(agent)} no tiene sandbox en Windows: el comando correrá con tus permisos, con acceso a tu equipo y a la
             red. Rascal lo contiene en un Job Object para poder detenerlo al cancelar.
           </div>
         ) : (
@@ -699,9 +701,43 @@ export function AgentPanel() {
 
   const savedClaude = { ...CLAUDE_DEFAULTS, ...projects.find((p) => p.id === project)?.claude };
   const usesClaude = (newMode ? agentKind : (attempt?.agent ?? agentKind)) === "claude";
+  const usesOpenCode = (newMode ? agentKind : (attempt?.agent ?? agentKind)) === "opencode";
+  const savedOpenCode = projects.find((p) => p.id === project)?.opencode ?? {};
   const selection = useModelSelection(usesClaude ? project : null, session, savedClaude);
   const problem = usesClaude ? selection.problem : null;
   const queue = (project && queues[project]) || [];
+  // Tarea del intento (o la elegida para el nuevo): si el borrador no dice qué tipo de trabajo es
+  // («sigue», vacío), la recomendación de modelo sale de su título y su criterio.
+  const taskKey = newMode ? task : (attempt?.task ?? task);
+  const [taskText, setTaskText] = useState("");
+  useEffect(() => {
+    setTaskText("");
+    if (!project || !taskKey) return;
+    let alive = true;
+    invoke<{ tasks: { key: string; title: string; acceptance: string }[] }>("tasks_list", { project }).then(
+      (b) => {
+        const t = b.tasks.find((x) => x.key === taskKey);
+        if (alive && t) setTaskText(`${t.title}\n${t.acceptance}`);
+      },
+      () => {},
+    );
+    return () => {
+      alive = false;
+    };
+  }, [project, taskKey]);
+  const modelPicker = project ? (
+    <ModelPicker
+      project={project}
+      view={session}
+      agent={newMode ? agentKind : ((attempt?.agent as AgentKind | undefined) ?? agentKind)}
+      setAgent={setAgentKind}
+      fixed={!newMode && !!attempt}
+      savedClaude={savedClaude}
+      savedOpenCode={savedOpenCode}
+      draft={draft}
+      taskText={taskText}
+    />
+  ) : null;
 
   const attachFiles = async () => {
     const root = (!newMode && attempt?.worktree) || projects.find((p) => p.id === project)?.root;
@@ -841,7 +877,7 @@ export function AgentPanel() {
       <div className={`ag-head ${canStart && attempt && showAttempt ? "stacked" : ""}`}>
         <div className="ag-head-main">
         <span className="ag-provider" title={attempt?.agent === "claude" && account?.plan ? `Claude Code · plan ${account.plan}` : undefined}>
-          {label}
+          {newMode ? agentLabel(agentKind) : label}
         </span>
         <span className={dotClass(state)} />
         <span className="ag-state" title={state?.state === "failed" ? state.error : state?.state === "blocked" ? state.reason : undefined}>
@@ -1068,7 +1104,13 @@ export function AgentPanel() {
         queue={queue}
         clearQueue={() => project && setQueues((q) => ({ ...q, [project]: [] }))}
         problem={problem}
-        controls={project && usesClaude ? <SessionPickers project={project} view={session} saved={savedClaude} /> : null}
+        controls={
+          project && usesClaude ? (
+            <SessionPickers project={project} view={session} saved={savedClaude} modelPicker={modelPicker} />
+          ) : project && usesOpenCode ? (
+            <OpenCodePickers project={project} view={session} saved={savedOpenCode} modelPicker={modelPicker} />
+          ) : null
+        }
       />
     </div>
   );
