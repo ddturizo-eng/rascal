@@ -127,6 +127,8 @@ export interface SessionView {
   models: ModelChoice[];
   /** Esfuerzo de la sesión abierta (`low`…`max`); `null`: el de la configuración. */
   effort: string | null;
+  /** Última llamada al modelo de la conversación (ms Unix), también de una que se puede reanudar. */
+  lastActivityMs: number | null;
 }
 
 export type { ModelChoice } from "./models";
@@ -313,6 +315,8 @@ export const useAgents = create<AgentsState>((set, get) => {
       const st = get();
       const view = st.sessions[project];
       if (view?.state.state === "idle") return run(project, () => invoke("agent_send", { project, text }));
+      // Sin sesión abierta y con contexto limpio: el mismo intento, sin reanudar la conversación.
+      const newThread = !!opts.newThread && !st.fresh[project];
       if (view && (view.state.state === "running" || view.state.state === "starting" || view.state.state === "stopping")) return false;
       const attempt = view?.attempt ?? null;
       const continuable = !!attempt && attempt.state !== "closed" && attempt.state !== "failed" && attempt.state !== "creating" && attempt.state !== "checking";
@@ -322,7 +326,9 @@ export const useAgents = create<AgentsState>((set, get) => {
           ? await run(project, () =>
               invoke("agent_start", { project, mode: "newAttempt", attempt: null, agent: opts.agent, task: opts.task || null, base: opts.base || null }),
             )
-          : await run(project, () => invoke("agent_start", { project, mode: view?.canResume ? "resume" : "newThread", attempt: null, agent: null, task: null, base: null }));
+          : await run(project, () =>
+              invoke("agent_start", { project, mode: view?.canResume && !newThread ? "resume" : "newThread", attempt: null, agent: null, task: null, base: null }),
+            );
       if (ok) set((s) => ({ fresh: { ...s.fresh, [project]: false } }));
       return ok;
     },

@@ -195,6 +195,7 @@ async function main() {
     RASCAL_DATA_DIR: data,
     RASCAL_WORKTREES: worktrees,
     RASCAL_CLAUDE: join(HERE, "fake-claude.cmd"),
+    RASCAL_CLAUDE_PROJECTS: join(tmp, "claude-projects"),
     RASCAL_NOTIFY_LOG: notifyLog,
     RASCAL_EDITOR: join(HERE, "fake-editor.cmd"),
     E2E_EDITOR_LOG: editorLog,
@@ -875,6 +876,24 @@ async function main() {
       const attemptAfter = await page.eval("document.querySelector('.ag-branch-pill code')?.textContent");
       if (attemptAfter !== attemptBefore) throw new Error(`cambió de intento: ${attemptBefore} → ${attemptAfter}`);
       if (await page.eval("!!document.querySelector('.ag-clean')")) throw new Error("el chip sigue a la vista");
+    });
+
+    await step("conversación fría (caché caducada): se propone contexto nuevo y no se reanuda", async () => {
+      await page.eval("__e2e.type(document.querySelector('.ag-compose textarea'), '/frio'), true");
+      await sleep(100);
+      await page.eval("__e2e.click('Enviar'), true");
+      await until("conversación guardada", "__e2e.state() === 'Lista' && __e2e.rows().some((r) => r.includes('Conversación guardada.'))");
+      // Recién usada no está fría: sin chip.
+      if (await page.eval("!!document.querySelector('.ag-clean')")) throw new Error("chip con la caché viva");
+      await page.eval("__e2e.click('Cerrar la sesión'), true");
+      // Cerrada, Rascal lee el transcript: última llamada hace 2 h con 90k de contexto.
+      await page.eval("__e2e.type(document.querySelector('.ag-compose textarea'), '/grande'), true");
+      await until("chip de conversación fría", "document.querySelector('.ag-clean')?.getAttribute('aria-checked') === 'true' && document.querySelector('.ag-clean').title.includes('2 h parada')");
+      if (KEEP) await page.shot(join(tmp, "contexto-frio.png"));
+      await page.eval("__e2e.click('Enviar'), true");
+      await until("conversación nueva", "__e2e.state() === 'Lista' && __e2e.rows().some((r) => r.includes('Contexto cargado.'))", 30_000);
+      const rows = await page.eval("__e2e.rows().join('\\n')");
+      if (rows.includes("reanudó la conversación") || rows.includes("Conversación guardada.")) throw new Error("reanudó la conversación fría:\n" + rows);
     });
 
     await step("navegación en su ancho mínimo: la pestaña se ve entera", async () => {

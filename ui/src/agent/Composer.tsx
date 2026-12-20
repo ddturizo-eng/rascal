@@ -4,6 +4,14 @@ import { AlertTriangle, ClipboardPaste, CornerDownLeft, FileText, FolderGit2, Gi
 import { AGENT_LABEL, type AgentKind, type Attempt, type SessionView } from "./store";
 import { isLongPaste, lineCount, normalizePaste, pastedBlock, previewLines } from "./paste";
 import { useDismiss } from "../useDismiss";
+import type { CleanContext } from "./AgentPanel";
+
+/** «45 min», «3 h», «2 días». */
+function idleText(min: number) {
+  if (min < 90) return `${min} min`;
+  const h = Math.round(min / 60);
+  return h < 36 ? `${h} h` : `${Math.round(h / 24)} días`;
+}
 
 export const AGENT_KEY = "rascal.agent.kind";
 
@@ -245,7 +253,7 @@ export function Composer({
   task: string | null;
   clearTask: () => void;
   /** Tarea pedida en una conversación ya cargada: enviarla con contexto limpio (activable). */
-  cleanContext: { on: boolean; tokens: number } | null;
+  cleanContext: CleanContext | null;
   toggleCleanContext: () => void;
   base: string;
   setBase: (s: string) => void;
@@ -483,7 +491,11 @@ export function Composer({
                   className={`ag-compose-chip ag-clean ${cleanContext.on ? "on" : ""}`}
                   onClick={toggleCleanContext}
                   title={
-                    cleanContext.on
+                    cleanContext.idleMin !== undefined
+                      ? cleanContext.on
+                        ? `Se envía en una conversación nueva del mismo intento. La actual lleva ${idleText(cleanContext.idleMin)} parada: su caché caducó y seguirla vuelve a escribir sus ${Math.round(cleanContext.tokens / 1000)}k tokens de contexto, que gasta más uso que empezar de cero. Pulsa para seguir en la misma.`
+                        : `Se envía en la conversación actual: vuelve a escribir en caché sus ${Math.round(cleanContext.tokens / 1000)}k tokens (lleva ${idleText(cleanContext.idleMin)} parada). Pulsa para empezar una nueva.`
+                      : cleanContext.on
                       ? `Se envía en una conversación nueva del mismo intento: la actual lleva ${Math.round(cleanContext.tokens / 1000)}k tokens de contexto y cada paso del agente los vuelve a leer. Pulsa para seguir en la misma.`
                       : "Se envía en la conversación actual, con todo su contexto. Pulsa para empezar una nueva."
                   }

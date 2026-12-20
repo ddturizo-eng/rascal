@@ -81,6 +81,10 @@ pub struct SessionView {
     pub models: Vec<ModelChoice>,
     /// Esfuerzo elegido en la sesión abierta. `None`: el de la configuración.
     pub effort: Option<String>,
+    /// Última llamada al modelo de la conversación (milisegundos Unix): del turno terminado o,
+    /// para una conversación que se puede reanudar, de su transcript. La caché del prompt
+    /// caduca a la hora: pasado ese tiempo, seguir la conversación reescribe todo su contexto.
+    pub last_activity_ms: Option<u64>,
 }
 
 #[derive(Clone, Serialize)]
@@ -98,6 +102,8 @@ struct Session {
     server: Option<Arc<dyn AgentSession>>,
     /// Ya se avisó en esta sesión de que los comandos aprobados corren fuera del sandbox.
     sandbox_noted: bool,
+    /// Conversación cuyo transcript ya se leyó para `last_turn` y `last_activity_ms`.
+    probed: Option<String>,
 }
 
 /// Cómo abrir la sesión.
@@ -239,9 +245,11 @@ impl Session {
                 model: None,
                 models: Vec::new(),
                 effort: None,
+                last_activity_ms: None,
             },
             server: None,
             sandbox_noted: false,
+            probed: None,
         }
     }
 
@@ -266,7 +274,20 @@ impl Session {
 
 fn set_attempt(s: &mut Session, a: Attempt) {
     s.view.can_resume = a.session_ref.is_some() && !a.state.locked() && s.server.is_none();
+    // Sin sesión abierta, el contexto y la última actividad salen del transcript de la CLI: así
+    // la UI sabe, antes de reanudar, si la conversación está fría y cuánto pesa.
+    if s.server.is_none() && a.agent == "claude" && s.probed != a.session_ref {
+        probe_transcript(s, a.session_ref.as_deref());
+    }
     s.view.attempt = Some(a);
+}
+
+/// Contexto y última actividad de la conversación `session_ref` según su transcript.
+fn probe_transcript(s: &mut Session, session_ref: Option<&str>) {
+    s.probed = session_ref.map(String::from);
+    let call = session_ref.and_then(rascal_core::claude::transcript_last_call);
+    s.view.last_activity_ms = call.map(|c| c.at_ms);
+    s.view.last_turn = call.map(|c| TurnStats { context_tokens: Some(c.context_tokens), ..TurnStats::default() });
 }
 
 fn notice(text: &str) -> ItemView {
@@ -531,8 +552,10 @@ fn open_session(app: &AppHandle, agents: &Agents, project: &str, mode: Mode, att
         s.view.state = AgentState::Idle;
         // El uso es de la suscripción del agente: no se mezcla el de otro.
         s.view.limits = None;
-        s.view.last_turn = None;
         s.view.session_cost_usd = 0.0;
+        // Reanudada, la conversación conserva su contexto y su antigüedad; si no, empieza en cero.
+        let resumed_ref = if opened.resumed == Some(true) && kind == AgentKind::Claude { attempt.session_ref.clone() } else { None };
+        probe_transcript(s, resumed_ref.as_deref());
         s.sandbox_noted = false;
         let claude_session = kind == AgentKind::Claude;
         s.view.mode = claude_session.then_some(claude.permission_mode);
@@ -673,6 +696,7 @@ fn pump(app: AppHandle, project: String, attempt_id: i64, server: Arc<dyn AgentS
             adapter::AgentEvent::Stats(stats) => agents.update(&project, |s| {
                 s.view.session_cost_usd += stats.cost_usd.unwrap_or(0.0);
                 s.view.last_turn = Some(stats);
+                s.view.last_activity_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_millis() as u64);
             }),
             adapter::AgentEvent::SessionRef(r) => {
                 if let Ok(store) = agents.attempts() {

@@ -121,6 +121,73 @@ pub fn find_claude() -> PathBuf {
     PathBuf::from("claude")
 }
 
+/// Última llamada al modelo de una conversación guardada por la CLI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LastCall {
+    /// Tokens de entrada de esa llamada (incluida la caché): lo que ocupa el contexto.
+    pub context_tokens: u64,
+    /// Cuándo fue, en milisegundos Unix.
+    pub at_ms: u64,
+}
+
+/// Lee la última llamada de la conversación `session_id` en `~/.claude/projects/*/<id>.jsonl`
+/// (`RASCAL_CLAUDE_PROJECTS` cambia la carpeta; la usan las pruebas). Sirve para saber, antes
+/// de reanudar, cuánto contexto arrastra y si su caché ya caducó.
+pub fn transcript_last_call(session_id: &str) -> Option<LastCall> {
+    if session_id.is_empty() || !session_id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        return None;
+    }
+    let projects = match std::env::var_os("RASCAL_CLAUDE_PROJECTS") {
+        Some(dir) => PathBuf::from(dir),
+        None => Path::new(&std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))?).join(".claude").join("projects"),
+    };
+    let name = format!("{session_id}.jsonl");
+    let path = std::fs::read_dir(projects)
+        .ok()?
+        .filter_map(Result::ok)
+        .map(|d| d.path().join(&name))
+        .find(|p| p.is_file())?;
+    last_call_in(&std::fs::read(path).ok()?)
+}
+
+/// Última línea `assistant` con `usage` de un transcript (las líneas de la CLI, en orden).
+pub fn last_call_in(bytes: &[u8]) -> Option<LastCall> {
+    String::from_utf8_lossy(bytes).lines().rev().find_map(|line| {
+        if !line.contains("\"usage\"") {
+            return None;
+        }
+        let v: Value = serde_json::from_str(line).ok()?;
+        if v.get("type")?.as_str()? != "assistant" {
+            return None;
+        }
+        let u = v.get("message")?.get("usage")?;
+        let context_tokens: u64 = ["input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"].iter().filter_map(|k| u.get(*k).and_then(Value::as_u64)).sum();
+        let at_ms = parse_iso_ms(v.get("timestamp")?.as_str()?)?;
+        (context_tokens > 0).then_some(LastCall { context_tokens, at_ms })
+    })
+}
+
+/// `2026-12-20T14:19:30.123Z` a milisegundos Unix. Solo UTC (`Z`), como escribe la CLI.
+fn parse_iso_ms(s: &str) -> Option<u64> {
+    let b = s.as_bytes();
+    if b.len() < 20 || b[4] != b'-' || b[10] != b'T' || !s.ends_with('Z') {
+        return None;
+    }
+    let n = |r: std::ops::Range<usize>| s.get(r)?.parse::<i64>().ok();
+    let (y, m, d) = (n(0..4)?, n(5..7)?, n(8..10)?);
+    let (hh, mm, ss) = (n(11..13)?, n(14..16)?, n(17..19)?);
+    let frac = s[19..s.len() - 1].strip_prefix('.').unwrap_or("");
+    let ms = format!("{:0<3}", frac.get(..3.min(frac.len())).unwrap_or("")).parse::<i64>().ok()?;
+    // Días desde 1970-01-01 (algoritmo de Howard Hinnant).
+    let y2 = if m <= 2 { y - 1 } else { y };
+    let era = y2.div_euclid(400);
+    let yoe = y2 - era * 400;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    u64::try_from(((days * 24 + hh) * 60 + mm) * 60_000 + ss * 1000 + ms).ok()
+}
+
 /// Lo que llega de la CLI, en orden.
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -487,6 +554,22 @@ mod pure_tests {
 
 #[cfg(all(test, windows))]
 mod tests {
+
+    #[test]
+    fn last_call_reads_usage_and_time() {
+        let lines = [
+            r#"{"type":"assistant","timestamp":"2026-12-19T00:19:28.000Z","message":{"usage":{"input_tokens":2,"cache_creation_input_tokens":31732,"cache_read_input_tokens":0}}}"#,
+            r#"{"type":"assistant","timestamp":"2026-12-20T14:25:02.500Z","message":{"usage":{"input_tokens":2,"cache_creation_input_tokens":1346,"cache_read_input_tokens":141088}}}"#,
+            r#"{"type":"last-prompt","usage":"no"}"#,
+        ]
+        .join("\n");
+        let c = last_call_in(lines.as_bytes()).unwrap();
+        assert_eq!(c.context_tokens, 142_436);
+        assert_eq!(c.at_ms, 1_797_776_702_500);
+        assert_eq!(parse_iso_ms("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(parse_iso_ms("2000-03-01T00:00:00.1Z"), Some(951_868_800_100));
+        assert!(transcript_last_call("../x").is_none());
+    }
     use super::*;
     use crate::job::process_alive;
     use std::time::Instant;
